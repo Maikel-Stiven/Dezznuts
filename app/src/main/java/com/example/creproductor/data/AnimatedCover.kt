@@ -111,7 +111,9 @@ object AnimatedCover {
      * [IOException] si no hay conexión o el servicio está saturado (429/5xx) y no se pudo comprobar ninguno: eso no se
      * guarda, para reintentar luego. Solo se guarda el "no hay" si todo se pudo consultar.
      */
-    suspend fun find(context: Context, song: Song): String? {
+    suspend fun find(context: Context, song: Song): String? = withContext(Dispatchers.IO) { findBlocking(context, song) }
+
+    private suspend fun findBlocking(context: Context, song: Song): String? {
         if (!eligible(song)) return null
         val title = cleanTitle(song)
         val artist = cleanArtist(song)
@@ -122,7 +124,8 @@ object AnimatedCover {
             return f.readText().takeIf { it != NONE }
         }
         val album = realAlbum(song)
-        val candidates = (listOf(album, baseAlbum(album)) + CoverFetcher.albumCandidates(title,artist))
+        val fromItunes = CoverFetcher.albumCandidates(song.title, song.artist)
+        val candidates = (listOf(album, baseAlbum(album)) + fromItunes.orEmpty())
             .filter { it.isNotBlank() && !it.startsWith("<") }.distinct().take(4)
         var failed: IOException? = null
         var answered = 0
@@ -136,7 +139,8 @@ object AnimatedCover {
                 }
             } catch (e: IOException) { answered--; failed = e }
         }
-        // Si alguna consulta falló, el "no hay" no es fiable: no se guarda.
+        // Si alguna consulta falló (o iTunes no contestó), el "no hay" no es fiable: no se guarda.
+        if (fromItunes == null && failed == null) return null
         if (failed != null) {
             if (answered == 0) { failedAt[k] = SystemClock.elapsedRealtime(); throw failed } else return null
         }

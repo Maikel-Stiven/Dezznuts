@@ -19,6 +19,7 @@ import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.itemsIndexed
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.filled.Download
 import androidx.compose.material.icons.automirrored.filled.ArrowBack
 import androidx.compose.material.icons.filled.Add
 import androidx.compose.material.icons.filled.Delete
@@ -72,7 +73,9 @@ fun YtPlaylistDetailScreen(
     onBackClick: () -> Unit,
     onRemoveTrackFromPlaylist: (YtTrack) -> Unit,
     onTrackOptionsClick: (YtTrack) -> Unit,
-    onDeletePlaylist: () -> Unit
+    onDeletePlaylist: () -> Unit,
+    onDownloadAll: () -> Unit = {},
+    downloading: Map<String, Float> = emptyMap()
 ){
     BackHandler {
         onBackClick()
@@ -125,6 +128,9 @@ fun YtPlaylistDetailScreen(
                     overflow = TextOverflow.Ellipsis,
                     modifier = Modifier.weight(1f)
                 )
+                if (playlist.tracks.isNotEmpty()) IconButton(onClick = onDownloadAll) {
+                    Icon(Icons.Default.Download, contentDescription = tr("Descargar lista"), tint = MaterialTheme.colorScheme.onSurfaceVariant)
+                }
                 IconButton(onClick = {showDeleteConfirm = true}) {
                     Icon(
                         imageVector = Icons.Default.Delete,
@@ -266,7 +272,8 @@ fun YtPlaylistDetailScreen(
                             isPlaying = isSelected && isPlaying,
                             onClick = {onTrackClick(index)},
                             onRemoveClick = {onRemoveTrackFromPlaylist(track)},
-                            onOptionsClick = {onTrackOptionsClick(track)}
+                            onOptionsClick = {onTrackOptionsClick(track)},
+                            progress = downloading[track.url]
                         )
                     }
                 }
@@ -293,7 +300,7 @@ fun YtPlaylistDetailScreen(
         AlertDialog(
             onDismissRequest = {showDeleteConfirm = false},
             title = {Text(tr("Eliminar playlist"))},
-            text = {Text(tr("¿Desea eliminar \"${playlist.name}\"?"))},
+            text = {Text(tr("¿Desea eliminar \"%s\"?").format(playlist.name))},
             confirmButton = {
                 TextButton(
                     onClick = {
@@ -320,7 +327,8 @@ private fun YtPlaylistTrackItem(
     isPlaying: Boolean,
     onClick: () -> Unit,
     onRemoveClick: () -> Unit,
-    onOptionsClick: () -> Unit
+    onOptionsClick: () -> Unit,
+    progress: Float? = null
 ) {
     val backgroundColor = if (isSelected){
         MaterialTheme.colorScheme.primaryContainer.copy(alpha = 0.25f)
@@ -405,6 +413,11 @@ private fun YtPlaylistTrackItem(
                 modifier = Modifier.padding(end = 6.dp)
             )
         }
+
+        if (progress != null) androidx.compose.material3.CircularProgressIndicator(
+            progress = { progress }, strokeWidth = 2.dp,
+            modifier = Modifier.padding(end = 6.dp).size(18.dp)
+        )
 
         IconButton(
             onClick = onRemoveClick,

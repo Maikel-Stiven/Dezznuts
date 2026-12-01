@@ -1,18 +1,11 @@
-### Novedades
-- **Interfaz de Maikel como base**: barra de navegación inferior (YT Music · Biblioteca · Inicio · Buscar · Ajustes) y
-  sin menú lateral; todo vive en **Ajustes**. Se puede volver a pestañas arriba en Ajustes → Apariencia → Navegación.
-- **Pestaña YT Music rehecha**: estados de ánimo, Selección rápida con «Reproducir todo», Accesos directos y estantes
-  del inicio de YouTube Music (personalizado si inicias sesión).
-- **Temas**: selector con vistas previas, **color de acento a medida** sobre cualquier tema y la tipografía Silkscreen
-  de Maikel en Omarchy.
-- **Visualizador tipo CAVA** (opcional, en Ajustes): barras de frecuencia en el reproductor, sin permisos.
-- **Selección múltiple** en Canciones: añadir a una lista o a la cola, o eliminar varias de una vez.
+### Novedades para tu música
+- **Índice A–Z** al borde de Canciones (ordenada por título, artista o álbum): toca o arrastra para saltar a una letra. Sin tildes («Élite» va en la E); números y símbolos en «#».
+- **Guardar la cola como lista**: botón en la cabecera de la cola del reproductor, con la fecha y hora como nombre (lo puedes cambiar).
+- **Ocultar carpetas** (notas de voz, tonos, grabaciones): botón en cada carpeta de la pestaña Carpetas. No se borra nada; se vuelven a mostrar en Opciones → Biblioteca → Carpetas ocultas.
 
-### Correcciones
-- Canciones **duplicadas a 0:00** con archivos de Snaptube y similares; «Añadir canciones» de una lista; moods para
-  canciones sin género; fotos de artista de otro artista; «Reproducción reciente» sin canciones de YouTube Music.
-- Canciones de YT Music sin opciones de archivo local (editar etiquetas, cortar, borrar…).
-- Portadas HD y animadas con menos peticiones y sin repetir; menos memoria si no inicias sesión en YT Music.
+> Esta versión incluye todo lo de **1.3.0**: seis idiomas, YouTube Music sin conexión, aviso de actualizaciones y más.
+
+> ⚠️ Si tienes instalada una versión anterior y Android dice que no se puede actualizar, desinstálala primero (haz antes una copia de seguridad desde Opciones → Copia de seguridad).
 
 Gracias a quienes lo hicieron posible:
 - **@Pedroj-64**: diseño, temas, reproductor, letras, YouTube Music, Android Auto, widget, estadísticas, inglés y optimización.

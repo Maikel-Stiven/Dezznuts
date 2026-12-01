@@ -84,7 +84,7 @@ fun SongMenuSheet(
             ListItem(
                 headlineContent = { Text(song.title, maxLines = 1, overflow = TextOverflow.Ellipsis) },
                 supportingContent = {
-                    val artist = if (song.artist.isBlank() || song.artist == "<unknown>") "Artista desconocido" else song.artist
+                    val artist = if (song.artist.isBlank() || song.artist == "<unknown>") tr("Artista desconocido") else song.artist
                     Text("$artist • ${formatDuration(song.duration)}", maxLines = 1, overflow = TextOverflow.Ellipsis)
                 },
                 colors = ListItemDefaults.colors(containerColor = androidx.compose.ui.graphics.Color.Transparent)
@@ -132,7 +132,7 @@ fun SongMenuSheet(
         AlertDialog(
             onDismissRequest = { confirmDelete = false },
             title = { Text(tr("¿Eliminar del dispositivo?")) },
-            text = { Text("\"${song.title}\" se borrará del almacenamiento. No se puede deshacer.") },
+            text = { Text(tr("\"%s\" se borrará del almacenamiento. No se puede deshacer.").format(song.title)) },
             confirmButton = { TextButton(onClick = { confirmDelete = false; onDismiss(); actions.onDelete() }) { Text(tr("Eliminar")) } },
             dismissButton = { TextButton(onClick = { confirmDelete = false }) { Text(tr("Cancelar")) } }
         )

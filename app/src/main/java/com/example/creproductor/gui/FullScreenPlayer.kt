@@ -43,6 +43,7 @@ import androidx.compose.foundation.pager.rememberPagerState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.automirrored.filled.PlaylistAdd
 import androidx.compose.material.icons.automirrored.filled.QueueMusic
 import androidx.compose.material.icons.filled.DragHandle
 import androidx.compose.material.icons.filled.Tune
@@ -142,6 +143,7 @@ fun FullScreenPlayer(
     onToggleFavorite: (Song) -> Unit,
     onMoveQueueItem: (fromIndex: Int, toIndex: Int) -> Unit = { _, _ -> },
     onRemoveQueue: (Song) -> Unit,
+    onSaveQueue: (name: String) -> Unit = {},
     onOpenQueueClick: () -> Unit = {}
 ) {
 
@@ -280,7 +282,7 @@ fun FullScreenPlayer(
                         color = MaterialTheme.colorScheme.onSurface.copy(alpha = 0.65f)
                     )
                     Text(
-                        text = song.album.takeUnless { it.isBlank() || it.equals("<unknown>", true) } ?: "Álbum desconocido",
+                        text = song.album.takeUnless { it.isBlank() || it.equals("<unknown>", true) } ?: tr("Álbum desconocido"),
                         style = MaterialTheme.typography.titleSmall,
                         maxLines = 1,
                         modifier = Modifier.basicMarquee()
@@ -400,7 +402,7 @@ fun FullScreenPlayer(
                         modifier = Modifier.basicMarquee()
                     )
                     Text(
-                        text = song.artist.takeUnless { it.isBlank() || it.equals("<unknown>", true) } ?: "Artista desconocido",
+                        text = song.artist.takeUnless { it.isBlank() || it.equals("<unknown>", true) } ?: tr("Artista desconocido"),
                         style = MaterialTheme.typography.bodyLarge,
                         color = MaterialTheme.colorScheme.onSurface.copy(alpha = 0.7f),
                         maxLines = 1,
@@ -463,7 +465,7 @@ fun FullScreenPlayer(
                     Icon(Icons.Default.SkipNext, contentDescription = tr("Siguiente"), modifier = Modifier.size(40.dp))
                 }
                 IconButton(onClick = onToggleRepeatMode) {
-                    Icon(imageVector = repeatIcon, contentDescription = modelLabel, tint = repeatTint)
+                    Icon(imageVector = repeatIcon, contentDescription = tr(modelLabel), tint = repeatTint)
                 }
             }
 
@@ -570,6 +572,26 @@ fun FullScreenPlayer(
                         verticalAlignment = Alignment.CenterVertically,
                         horizontalArrangement = Arrangement.spacedBy(4.dp)
                     ) {
+                        var naming by remember { mutableStateOf<String?>(null) }
+                        IconButton(onClick = {
+                            naming = java.text.SimpleDateFormat("d MMM HH:mm", java.util.Locale.getDefault()).format(java.util.Date())
+                        }) {
+                            Icon(Icons.AutoMirrored.Filled.PlaylistAdd, contentDescription = tr("Guardar la cola como lista"), tint = MaterialTheme.colorScheme.onSurfaceVariant)
+                        }
+                        naming?.let { current ->
+                            androidx.compose.material3.AlertDialog(
+                                onDismissRequest = { naming = null },
+                                title = { Text(tr("Guardar la cola como lista")) },
+                                text = {
+                                    androidx.compose.material3.OutlinedTextField(
+                                        value = current, onValueChange = { naming = it }, singleLine = true,
+                                        label = { Text(tr("Nombre de la lista")) }
+                                    )
+                                },
+                                confirmButton = { androidx.compose.material3.TextButton(onClick = { onSaveQueue(current.trim()); naming = null }) { Text(tr("Guardar")) } },
+                                dismissButton = { androidx.compose.material3.TextButton(onClick = { naming = null }) { Text(tr("Cancelar")) } }
+                            )
+                        }
                         IconButton(onClick = onToggleShuffle) {
                             Icon(
                                 imageVector = Icons.Default.Shuffle,
@@ -581,7 +603,7 @@ fun FullScreenPlayer(
                         IconButton(onClick = onToggleRepeatMode) {
                             Icon(
                                 imageVector = repeatIcon,
-                                contentDescription = modelLabel,
+                                contentDescription = tr(modelLabel),
                                 tint = repeatTint
                             )
                         }
@@ -700,6 +722,13 @@ fun FullScreenPlayer(
                                     ),
                                 contentAlignment = Alignment.Center
                             ) {
+                                Icon(
+                                    imageVector = Icons.Default.MusicNote,
+                                    contentDescription = null,
+                                    tint = MaterialTheme.colorScheme.primary,
+                                    modifier = Modifier.size(22.dp)
+                                )
+                                // La nota queda debajo: si la portada no carga, se ve ella y no un cuadro vacío.
                                 if (queueSong.albumArtUri != null) {
                                     AsyncImage(
                                         model = ImageRequest.Builder(LocalContext.current)
@@ -711,13 +740,6 @@ fun FullScreenPlayer(
                                         contentDescription = null,
                                         modifier = Modifier.fillMaxSize(),
                                         contentScale = ContentScale.Crop
-                                    )
-                                } else {
-                                    Icon(
-                                        imageVector = Icons.Default.MusicNote,
-                                        contentDescription = null,
-                                        tint = MaterialTheme.colorScheme.primary,
-                                        modifier = Modifier.size(22.dp)
                                     )
                                 }
                             }
@@ -739,7 +761,7 @@ fun FullScreenPlayer(
                                 )
 
                                 val artistText = if (queueSong.artist.isBlank() || queueSong.artist.equals("<unknown>", ignoreCase = true)){
-                                    "Artista desconocido"
+                                    tr("Artista desconocido")
                                 }else{
                                     queueSong.artist
                                 }
@@ -959,7 +981,7 @@ private fun PlayerTabs(showLyrics: Boolean, onSelect: (Boolean) -> Unit) {
         listOf(false to "Canción", true to "Letra").forEach { (lyrics, label) ->
             val selected = showLyrics == lyrics
             Text(
-                text = label,
+                text = tr(label),
                 style = MaterialTheme.typography.labelLarge,
                 fontWeight = if (selected) FontWeight.Bold else FontWeight.Medium,
                 color = if (selected) Color.White else Color.White.copy(alpha = 0.6f),

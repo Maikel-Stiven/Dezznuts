@@ -118,7 +118,7 @@ fun QuickSelectionScreen(
                 horizontalArrangement = Arrangement.spacedBy(8.dp)
             ) {
                 moods.forEach { (mood, songs) ->
-                    AssistChip(onClick = { onMoodClick(mood, songs) }, label = { Text("${mood.label} · ${songs.size}") })
+                    AssistChip(onClick = { onMoodClick(mood, songs) }, label = { Text("${tr(mood.label)} · ${songs.size}") })
                 }
             }
         }
@@ -185,19 +185,19 @@ fun MediaCard(
               .background(MaterialTheme.colorScheme.surfaceVariant),
           contentAlignment = Alignment.Center
       ) {
+          Icon(
+              imageVector = Icons.Default.MusicNote,
+              contentDescription = null,
+              tint = MaterialTheme.colorScheme.primary.copy(alpha = 0.55f),
+              modifier = Modifier.size(36.dp)
+          )
+          // La nota queda debajo: si la portada no carga, se ve ella y no un cuadro vacío.
           if (song.albumArtUri != null) {
               AsyncImage(
                   model = song.coverModel,
                   contentDescription = null,
                   modifier = Modifier.fillMaxSize(),
                   contentScale = ContentScale.Crop
-              )
-          } else {
-              Icon(
-                  imageVector = Icons.Default.MusicNote,
-                  contentDescription = null,
-                  tint = MaterialTheme.colorScheme.onSurfaceVariant,
-                  modifier = Modifier.size(36.dp)
               )
           }
       }

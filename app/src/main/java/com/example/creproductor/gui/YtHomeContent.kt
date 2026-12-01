@@ -34,7 +34,6 @@ import androidx.compose.material3.IconButton
 import androidx.compose.material3.ListItem
 import androidx.compose.material3.ListItemDefaults
 import androidx.compose.material3.MaterialTheme
-import androidx.compose.material3.ModalBottomSheet
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
@@ -80,24 +79,25 @@ internal fun YtHomeContent(
     onLogin: () -> Unit,
     onOpenItem: (YtItem) -> Unit = {},
     onTrackOptionsClick: (YtTrack) -> Unit = {},
-    onCreatePlaylistClick: () -> Unit = {}
+    onCreatePlaylistClick: () -> Unit = {},
+    onPlayQueue: (List<YtTrack>, Int) -> Unit = { l, i -> l.getOrNull(i)?.let(onPlay) }
 ) {
     val context = LocalContext.current
     var mood by remember { mutableStateOf<YtMood?>(null) }
     var showLiked by remember { mutableStateOf(false) }
     var retry by remember { mutableIntStateOf(0) }
-    var opened by remember { mutableStateOf<YtItem?>(null) }
 
     // null = cargando; el estado de ánimo elegido se vuelve a pedir, el resto sale de la caché de 10 min.
     val result by produceState<Result<YtHomeFeed>?>(null, mood, loggedIn, reload, retry) {
         value = null
-        value = withContext(Dispatchers.IO) { runCatching { YtHome.load(context, mood?.params, force = retry > 0 && mood == null) } }
+        value = withContext(Dispatchers.IO) { runCatching { YtHome.load(context, mood?.params) } }
     }
     // Los estados de ánimo cambian al elegir uno; se conservan los del inicio general para poder volver.
     var allMoods by remember { mutableStateOf<List<YtMood>>(emptyList()) }
     result?.getOrNull()?.moods?.takeIf { mood == null && it.isNotEmpty() }?.let { allMoods = it }
 
     if (showLiked) {
+        androidx.activity.compose.BackHandler { showLiked = false }
         Column(Modifier.fillMaxSize()) {
             TextButton(onClick = { showLiked = false }, modifier = Modifier.padding(start = 8.dp)) { Text("← " + tr("Inicio")) }
             YtLikedList(reload, onPlay)
@@ -132,12 +132,12 @@ internal fun YtHomeContent(
                         Row(Modifier.fillMaxWidth().padding(start = 16.dp, end = 16.dp, top = 12.dp, bottom = 4.dp), verticalAlignment = Alignment.CenterVertically) {
                             Text(feed.shelves.first().title, style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.Bold, modifier = Modifier.weight(1f))
                             Button(
-                                onClick = { onPlay(quick.first()) }, shape = MaterialTheme.shapes.extraSmall,
+                                onClick = { onPlayQueue(quick, 0) }, shape = MaterialTheme.shapes.extraSmall,
                                 contentPadding = PaddingValues(horizontal = 12.dp, vertical = 4.dp)
                             ) { Text(tr("Reproducir todo"), style = MaterialTheme.typography.labelMedium) }
                         }
                     }
-                    items(quick.take(5), key = { "q" + it.url }) { t ->
+                    itemsIndexed(quick.take(5), key = { i, t -> "q$i|${t.url}" }) { _, t ->
                         ListItem(
                             headlineContent = { Text(t.title, maxLines = 1, overflow = TextOverflow.Ellipsis) },
                             supportingContent = { Text(t.artist, maxLines = 1, overflow = TextOverflow.Ellipsis) },
@@ -162,7 +162,7 @@ internal fun YtHomeContent(
                     Column(Modifier.padding(horizontal = 16.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
                         val likedLabel = tr("Música que te gustó")
                         val cells = listOf(Triple(likedLabel, null as String?, { if (loggedIn) showLiked = true else onLogin() })) +
-                                shortcuts.map { it -> Triple(it.title, it.thumbnail, { it.track?.let(onPlay) ?: run { opened = it; onOpenItem(it) } }) }
+                                shortcuts.map { it -> Triple(it.title, it.thumbnail, { it.track?.let(onPlay) ?: onOpenItem(it) }) }
                         cells.chunked(3).forEach { row ->
                             Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                                 row.forEach { (title, thumb, act) -> ShortcutTile(Modifier.weight(1f), title, thumb, act) }
@@ -171,15 +171,17 @@ internal fun YtHomeContent(
                         }
                     }
                 }
-                items(rest, key = { it.title }) { shelf ->
+                itemsIndexed(rest, key = { i, sh -> "s$i|${sh.title}" }) { _, shelf ->
                     Text(shelf.title, style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.Bold, modifier = Modifier.padding(start = 16.dp, top = 16.dp, bottom = 8.dp))
                     LazyRow(contentPadding = PaddingValues(horizontal = 16.dp), horizontalArrangement = Arrangement.spacedBy(12.dp)) {
-                        items(shelf.items, key = { it.track?.url ?: it.browseId ?: it.title }) { item ->
-                            YtItemCard(item) { item.track?.let(onPlay) ?: run { opened = item; onOpenItem(item) } }
+                        itemsIndexed(shelf.items, key = { i, it -> "$i|${it.track?.url ?: it.browseId ?: it.title}" }) { _, item ->
+                            YtItemCard(item) { item.track?.let(onPlay) ?: onOpenItem(item) }
                         }
                     }
                 }
 
+            }
+        }
                 // Sección "Tus playlists"
                 item {
                     Row(
@@ -238,38 +240,6 @@ internal fun YtHomeContent(
                         }
                     }
                 }
-            }
-        }
-    }
-
-    opened?.let { item ->
-        ModalBottomSheet(onDismissRequest = { opened = null }) {
-            val tracks by produceState<Result<List<YtTrack>>?>(null, item) {
-                value = withContext(Dispatchers.IO) { runCatching { YtHome.tracksOf(context, item) } }
-            }
-            Text(item.title, style = MaterialTheme.typography.titleLarge, maxLines = 1, overflow = TextOverflow.Ellipsis, modifier = Modifier.padding(horizontal = 20.dp, vertical = 8.dp))
-            val list = tracks?.getOrNull()
-            when {
-                tracks == null -> Box(Modifier.fillMaxWidth().padding(32.dp), contentAlignment = Alignment.Center) { CircularProgressIndicator() }
-                list.isNullOrEmpty() -> Text(tr("No se pudo cargar."), modifier = Modifier.padding(24.dp), color = MaterialTheme.colorScheme.onSurfaceVariant)
-                else -> LazyColumn(contentPadding = PaddingValues(bottom = 24.dp)) {
-                    items(list, key = { it.url }) { t ->
-                        ListItem(
-                            headlineContent = { Text(t.title, maxLines = 1, overflow = TextOverflow.Ellipsis) },
-                            supportingContent = { Text(t.artist, maxLines = 1, overflow = TextOverflow.Ellipsis) },
-                            leadingContent = { AsyncImage(t.thumbnail, null, contentScale = ContentScale.Crop, modifier = Modifier.size(44.dp).clip(MaterialTheme.shapes.small)) },
-                            trailingContent = {
-                                IconButton(onClick = { onTrackOptionsClick(t) }) {
-                                    Icon(Icons.Default.MoreVert, contentDescription = null)
-                                }
-                            },
-                            colors = ListItemDefaults.colors(containerColor = Color.Transparent),
-                            modifier = Modifier.clickable { opened = null; onPlay(t) }
-                        )
-                    }
-                }
-            }
-        }
     }
 }
 

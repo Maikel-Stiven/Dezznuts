@@ -101,6 +101,12 @@ fun YtArtistScreen(
             ) {
                 CircularProgressIndicator()
             }
+        } else if (topTracks.isEmpty()) {
+            Text(
+                if (tracksState?.isFailure == true) tr("Sin conexión con YouTube Music. Revisa tu internet") else tr("No se pudieron cargar"),
+                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                modifier = Modifier.padding(24.dp)
+            )
         } else {
             LazyColumn(
                 modifier = Modifier.fillMaxSize(),

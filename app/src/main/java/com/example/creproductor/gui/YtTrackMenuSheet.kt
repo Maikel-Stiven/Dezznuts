@@ -10,6 +10,8 @@ import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.Add
+import androidx.compose.material.icons.filled.Download
+import androidx.compose.material.icons.filled.DownloadDone
 import androidx.compose.material.icons.filled.Album
 import androidx.compose.material.icons.filled.Person
 import androidx.compose.material.icons.filled.PlayArrow
@@ -43,8 +45,11 @@ fun YtTrackMenuSheet(
     onDismiss: () -> Unit,
     onPlay: (YtTrack) -> Unit,
     onGoToArtist: (String) -> Unit = {},
-    onGoToAlbum: (YtTrack) -> Unit = {},
-    onAddToPlaylist: (YtTrack) -> Unit = {}
+    onGoToAlbum: ((YtTrack) -> Unit)? = null,
+    onAddToPlaylist: (YtTrack) -> Unit = {},
+    downloaded: Boolean = false,
+    onDownload: ((YtTrack) -> Unit)? = null,
+    onRemoveDownload: (YtTrack) -> Unit = {}
 ) {
     ModalBottomSheet(onDismissRequest = onDismiss) {
         Column(
@@ -108,7 +113,8 @@ fun YtTrackMenuSheet(
                 )
             }
 
-            ListItem(
+            // Solo si quien abre el menú sabe llegar al álbum: un resultado de búsqueda no trae su id.
+            if (onGoToAlbum != null) ListItem(
                 headlineContent = { Text(tr("Ir al álbum")) },
                 leadingContent = { Icon(Icons.Default.Album, contentDescription = null) },
                 colors = ListItemDefaults.colors(containerColor = Color.Transparent),
@@ -125,6 +131,15 @@ fun YtTrackMenuSheet(
                 modifier = Modifier.clickable {
                     onDismiss()
                     onAddToPlaylist(track)
+                }
+            )
+            if (onDownload != null) ListItem(
+                headlineContent = { Text(tr(if (downloaded) "Quitar descarga" else "Descargar para escuchar sin conexión")) },
+                leadingContent = { Icon(if (downloaded) Icons.Default.DownloadDone else Icons.Default.Download, contentDescription = null) },
+                colors = ListItemDefaults.colors(containerColor = Color.Transparent),
+                modifier = Modifier.clickable {
+                    onDismiss()
+                    if (downloaded) onRemoveDownload(track) else onDownload(track)
                 }
             )
         }

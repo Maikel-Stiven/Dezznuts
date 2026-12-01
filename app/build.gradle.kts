@@ -15,8 +15,8 @@ android {
         applicationId = "io.github.maikelstiven.dezznuts"
         minSdk = 24
         targetSdk = 37
-        versionCode = 5
-        versionName = "1.2.0"
+        versionCode = 8
+        versionName = "1.3.1"
 
         testInstrumentationRunner = "androidx.test.runner.AndroidJUnitRunner"
     }
@@ -97,7 +97,6 @@ dependencies {
     implementation("net.jthink:jaudiotagger:3.0.1")
     //
 
-    implementation("com.squareup.okhttp3:okhttp:4.12.0")
     implementation("androidx.lifecycle:lifecycle-viewmodel-compose:2.8.7")
 
 }

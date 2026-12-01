@@ -80,6 +80,7 @@ fun YtMusicScreen(
     val ytPlaylists by viewModel.ytPlaylists.collectAsState()
     val currentSong by viewModel.currentSong.collectAsState()
     val isPlaying by viewModel.isPlaying.collectAsState()
+    val ytDownloading by viewModel.ytDownloading.collectAsState()
 
     val context = LocalContext.current
 
@@ -95,8 +96,25 @@ fun YtMusicScreen(
     var selectedTrackForMenu by remember { mutableStateOf<YtTrack?>(null) }
     var showCreatePlaylistDialog by remember { mutableStateOf(false) }
 
+    // Búsquedas recientes reales y guardadas (una por línea).
+    val historyPrefs = remember { context.getSharedPreferences("dezznuts_prefs", android.content.Context.MODE_PRIVATE) }
     var searchHistory by remember {
-        mutableStateOf(listOf("The Finals OST", "Carpenter Brut", "Sonic CD JP", "BLU-SWING"))
+        mutableStateOf(historyPrefs.getString("yt_search_history", "").orEmpty().lines().filter { it.isNotBlank() })
+    }
+    LaunchedEffect(searchHistory) { historyPrefs.edit().putString("yt_search_history", searchHistory.joinToString("\n")).apply() }
+    fun addToHistory(q: String) {
+        val clean = q.trim()
+        if (clean.isNotEmpty()) searchHistory = (listOf(clean) + searchHistory.filter { it != clean }).take(10)
+    }
+
+    // Al reproducir se suelta el buscador: si el campo conserva el foco, Android vuelve a sacar el teclado al
+    // regresar a la app, incluso encima del reproductor o del menú de la canción.
+    val focusManager = androidx.compose.ui.platform.LocalFocusManager.current
+    val keyboardController = androidx.compose.ui.platform.LocalSoftwareKeyboardController.current
+    val playTrack: (YtTrack) -> Unit = { track ->
+        focusManager.clearFocus(force = true)
+        keyboardController?.hide()
+        onPlay(track)
     }
 
     if (!enabled) {
@@ -151,6 +169,7 @@ fun YtMusicScreen(
             )
         }
     } else if (activePlaylist != null) {
+        BackHandler { selectedPlaylistIdForDetail = null }
         val currentYtUrl = currentSong?.takeIf { it.isYoutube }?.contentUri?.toString()
         YtPlaylistDetailScreen(
             playlist = activePlaylist,
@@ -173,15 +192,15 @@ fun YtMusicScreen(
                 selectedPlaylistIdForDetail = null
                 searching = true
             },
-            onBackClick = {
-                selectedItemForDetail = null
-            },
+            onBackClick = { selectedPlaylistIdForDetail = null },
             onRemoveTrackFromPlaylist = { track ->
                 viewModel.removeTrackFromYtPlaylist(activePlaylist.id, track.url)
             },
             onTrackOptionsClick = {track ->
                 selectedTrackForMenu = track
             },
+            onDownloadAll = { viewModel.downloadYt(activePlaylist.tracks) },
+            downloading = ytDownloading,
             onDeletePlaylist = {
                 val idToDelete = activePlaylist.id
                 selectedPlaylistIdForDetail = null
@@ -193,7 +212,10 @@ fun YtMusicScreen(
             // Cabecera de la interfaz: título, lupa y sesión.
             Row(Modifier.fillMaxWidth().padding(start = 16.dp, end = 8.dp, top = 4.dp), verticalAlignment = Alignment.CenterVertically) {
                 Text(tr("YT Music"), style = MaterialTheme.typography.headlineSmall, fontWeight = FontWeight.Bold, modifier = Modifier.weight(1f))
-                IconButton(onClick = { searching = !searching; if (!searching) query = "" }) {
+                IconButton(onClick = {
+                    searching = !searching
+                    if (!searching) { query = ""; focusManager.clearFocus(force = true); keyboardController?.hide() }
+                }) {
                     Icon(if (searching) Icons.Default.Close else Icons.Default.Search, contentDescription = tr("Buscar en YouTube Music"))
                 }
                 OutlinedButton(
@@ -222,12 +244,7 @@ fun YtMusicScreen(
                     },
                     keyboardOptions = KeyboardOptions(imeAction = ImeAction.Search),
                     keyboardActions = KeyboardActions(
-                        onSearch = {
-                            if (query.isNotBlank()){
-                                val clean = query.trim()
-                                searchHistory = (listOf(clean) + searchHistory.filter { it != clean }).take(10)
-                            }
-                        }
+                        onSearch = { addToHistory(query); keyboardController?.hide() }
                     ),
                     modifier = Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 8.dp)
                 )
@@ -240,7 +257,7 @@ fun YtMusicScreen(
                             .padding(horizontal = 16.dp, vertical = 4.dp),
                         horizontalArrangement = Arrangement.spacedBy(8.dp)
                     ) {
-                        listOf("Todos", "Canciones", "Artistas", "Álbumes").forEach { filter ->
+                        listOf("Todos", "Canciones", "Artistas").forEach { filter ->
                             FilterChip(
                                 selected = selectedFilter == filter,
                                 onClick = { selectedFilter = filter },
@@ -276,11 +293,7 @@ fun YtMusicScreen(
                                     }
                                 },
                                 colors = ListItemDefaults.colors(containerColor = Color.Transparent),
-                                modifier = Modifier.clickable {
-                                    query = item
-                                    val clean = item.trim()
-                                    searchHistory = (listOf(clean) + searchHistory.filter { it != clean }).take(10)
-                                }
+                                modifier = Modifier.clickable { query = item; addToHistory(item) }
                             )
                         }
                     }
@@ -288,13 +301,7 @@ fun YtMusicScreen(
                     YtMusicResults(
                         query = query,
                         filter = selectedFilter,
-                        onPlay = { track ->
-                            if (query.isNotBlank()){
-                                val clean = query.trim()
-                                searchHistory = (listOf(clean) + searchHistory.filter{ it != clean}.take(10))
-                            }
-                            onPlay(track)
-                        },
+                        onPlay = { track -> addToHistory(query); playTrack(track) },
                         onTrackOptionsClick = { selectedTrackForMenu = it }
                     )
                 }
@@ -303,14 +310,15 @@ fun YtMusicScreen(
                     loggedIn = loggedIn,
                     reload = reload,
                     ytPlaylists = ytPlaylists,
-                    onPlay = onPlay,
+                    onPlay = playTrack,
                     onOpenYtPlaylist = { playlist ->
                         selectedPlaylistIdForDetail = playlist.id
                     },
                     onLogin = { YtLogin.open = true },
                     onOpenItem = { item -> selectedItemForDetail = item },
                     onTrackOptionsClick = { selectedTrackForMenu = it },
-                    onCreatePlaylistClick = { showCreatePlaylistDialog = true }
+                    onCreatePlaylistClick = { showCreatePlaylistDialog = true },
+                    onPlayQueue = onPlayQueue
                 )
             }
         }
@@ -320,30 +328,24 @@ fun YtMusicScreen(
         YtTrackMenuSheet(
             track = track,
             onDismiss = { selectedTrackForMenu = null },
-            onPlay = onPlay,
+            onPlay = playTrack,
             onGoToArtist = { artistName ->
                 selectedItemForDetail = YtItem(
                     title = artistName,
-                    subtitle = "Artista",
+                    subtitle = com.example.creproductor.i18n.I18n.tr(context, "Artista"),
                     thumbnail = track.thumbnail,
                     track = null,
                     browseId = "FEmusic_artist"
-                )
-            },
-            onGoToAlbum = { currentTrack ->
-                selectedItemForDetail = YtItem(
-                    title = currentTrack.title,
-                    subtitle = "Álbum • ${currentTrack.artist}",
-                    thumbnail = currentTrack.thumbnail,
-                    track = null,
-                    browseId = "MPRE"
                 )
             },
             onAddToPlaylist = {
                trackToAddToPlaylist = track
                 selectedTrackForMenu = null
 
-            }
+            },
+            downloaded = viewModel.isYtDownloaded(track.url),
+            onDownload = { viewModel.downloadYt(listOf(it)) },
+            onRemoveDownload = { viewModel.deleteYtDownload(it.url) }
         )
     }
 
@@ -388,6 +390,7 @@ fun YtMusicResults(
     val results by produceState<Result<List<YtTrack>>?>(null, query) {
         value = null
         if (query.isNotBlank()) {
+            kotlinx.coroutines.delay(450) // al teclear se cancela y vuelve a empezar: una sola búsqueda al parar
             value = withContext(Dispatchers.IO) {
                 runCatching { YtMusic.search(query) }
             }
@@ -411,7 +414,8 @@ fun YtMusicResults(
         }
         list.isEmpty() -> {
             Text(
-                text = tr("No se encontraron resultados para \"$query\""),
+                text = if (results?.isFailure == true) tr("Sin conexión con YouTube Music. Revisa tu internet")
+                       else tr("No se encontraron resultados para \"%s\"").format(query),
                 color = MaterialTheme.colorScheme.onSurfaceVariant,
                 modifier = Modifier.padding(24.dp)
             )

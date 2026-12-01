@@ -37,31 +37,24 @@ object YtPlaylistSerializer {
     fun decode (raw: String): List<YtPlaylist> {
         if (raw.isBlank()) return  emptyList()
         val list = mutableListOf<YtPlaylist>()
-        runCatching {
-            val array = JSONArray(raw)
-            for (i in 0 until array.length()){
-                val obj = array.getJSONObject(i)
-                val id = obj.optString("id", UUID.randomUUID().toString())
-                val name = obj.getString("name")
-
-                val tracks = mutableListOf<YtTrack>()
-                val tracksArray = obj.optJSONArray("tracks")
-                if (tracksArray != null){
-                    for (j in 0  until tracksArray.length()){
-                        val tObj = tracksArray.getJSONObject(j)
-                        tracks.add(
-                            YtTrack(
-                                url = tObj.getString("url"),
-                                title = tObj.getString("title"),
-                                artist = tObj.getString("artist"),
-                                durationSec = tObj.optLong("durationSec", 0L),
-                                thumbnail = tObj.optString("thumbnail").takeIf { it.isNotBlank()}
-                            )
-                        )
-                    }
-                }
-                list.add(YtPlaylist(id, name, tracks))
+        // Una entrada rota se salta sola: si se perdiera el resto, el siguiente guardado borraría tus listas.
+        val array = runCatching { JSONArray(raw) }.getOrNull() ?: return emptyList()
+        for (i in 0 until array.length()) runCatching {
+            val obj = array.getJSONObject(i)
+            val tracksArray = obj.optJSONArray("tracks")
+            val tracks = (0 until (tracksArray?.length() ?: 0)).mapNotNull { j ->
+                runCatching {
+                    val tObj = tracksArray!!.getJSONObject(j)
+                    YtTrack(
+                        url = tObj.getString("url"),
+                        title = tObj.optString("title"),
+                        artist = tObj.optString("artist"),
+                        durationSec = tObj.optLong("durationSec", 0L),
+                        thumbnail = tObj.optString("thumbnail").takeIf { it.isNotBlank() }
+                    )
+                }.getOrNull()
             }
+            list.add(YtPlaylist(obj.optString("id").ifBlank { UUID.randomUUID().toString() }, obj.optString("name"), tracks))
         }
         return list
     }

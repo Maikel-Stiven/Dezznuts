@@ -356,7 +356,7 @@ fun MainScreen(
                                  viewModel = viewModel,
                                  onSongClick = { song, queue -> viewModel.playSong(song, customQueue = queue)},
                                  onSeeAllCategoryClick = {type, categorySongs -> open(Detail.Category(type.title, categorySongs)) },
-                                 onMoodClick = { mood, moodSongs -> open(Detail.Category(mood.label, moodSongs)) }
+                                 onMoodClick = { mood, moodSongs -> open(Detail.Category(com.example.creproductor.i18n.I18n.tr(viewModel.getApplication(), mood.label), moodSongs)) }
                              )
                              AppTab.SONGS -> Column(modifier = Modifier.fillMaxSize()) {
                                  Row(verticalAlignment = Alignment.CenterVertically) {
@@ -378,7 +378,7 @@ fun MainScreen(
                                      Box {
                                          var showSortMenu by remember { mutableStateOf(false) }
                                          IconButton(onClick = { showSortMenu = true }) {
-                                             Icon(Icons.AutoMirrored.Filled.Sort, contentDescription = "Ordenar: ${currentSort.label}")
+                                             Icon(Icons.AutoMirrored.Filled.Sort, contentDescription = tr("Ordenar: %s").format(tr(currentSort.label)))
                                          }
                                          DropdownMenu(expanded = showSortMenu, onDismissRequest = { showSortMenu = false }) {
                                              SongSort.entries.forEach { sort ->
@@ -401,7 +401,13 @@ fun MainScreen(
                                      onAddToPlaylist = { id, list -> viewModel.addSongsToPlaylist(id, list.map { it.id }) },
                                      onAddToQueue = { list -> list.forEach(viewModel::addToQueue) },
                                      onNewPlaylist = { showCreatedPlaylistDialog = true },
-                                     onDeleteSongs = onDeleteSongs
+                                     onDeleteSongs = onDeleteSongs,
+                                     indexKey = when (currentSort) {
+                                         SongSort.TITLE -> { s -> s.title }
+                                         SongSort.ARTIST -> { s -> s.artist }
+                                         SongSort.ALBUM -> { s -> s.album }
+                                         else -> null  // duración y recién agregadas no van por letras
+                                     }
                                  )
                              }
                              AppTab.ALBUMS -> AlbumsGridScreen(
@@ -435,7 +441,8 @@ fun MainScreen(
                                  songs = songs,
                                  onFolderClick = {folderName, folderSongs ->
                                      open(Detail.Category(folderName.substringAfterLast('/').ifBlank { folderName }, folderSongs))
-                                 }
+                                 },
+                                 onHideFolder = { viewModel.setFolderHidden(it, true) }
                              )
                          }
                      }

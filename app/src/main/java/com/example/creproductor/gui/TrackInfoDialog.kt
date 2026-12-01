@@ -55,7 +55,7 @@ fun TrackInfoDialog(
                     verticalArrangement = Arrangement.spacedBy(8.dp)
                 ) {
                     Text(
-                        "${song.artist} • Youtube Music",
+                        "${song.artist} • YouTube Music",
                         style = MaterialTheme.typography.bodyMedium,
                         color = MaterialTheme.colorScheme.onSurfaceVariant
                     )
@@ -98,7 +98,7 @@ fun TrackInfoDialog(
     val tier = when (song.quality) {
         QualityTier.HIRES -> "Hi-Res"
         QualityTier.LOSSLESS -> "Lossless"
-        QualityTier.LOSSY -> "Con pérdida"
+        QualityTier.LOSSY -> tr("Con pérdida")
     }
     val file = AudioQuality.label(song.mimeType, song.sampleRate, song.bitsPerSample, song.bitrate)
     val rows = listOf(

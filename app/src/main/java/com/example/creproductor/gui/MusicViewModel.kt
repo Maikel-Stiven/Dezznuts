@@ -51,6 +51,7 @@ import kotlinx.coroutines.async
 import com.example.creproductor.data.isYoutube
 import com.example.creproductor.data.withoutBrokenTwins
 import kotlinx.coroutines.delay
+import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.SharingStarted
 import kotlinx.coroutines.flow.StateFlow
@@ -60,6 +61,8 @@ import kotlinx.coroutines.flow.flowOn
 import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.flow.stateIn
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.sync.withLock
+import com.example.creproductor.data.YtOffline
 import androidx.core.content.edit
 import androidx.annotation.OptIn
 import androidx.compose.ui.graphics.Color
@@ -123,6 +126,10 @@ enum class SongSort(val label: String) {
 private const val FIRST_PUBLISH_SIZE = 100
 private const val PUBLISH_GROWTH = 4
 private const val MAX_DELETED_PLAYLISTS = 10
+
+/** Extras del MediaItem de YouTube Music: permiten reconstruir la canción desde la sesión de medios. */
+private const val YT_EXTRA_URL = "yt_url"
+private const val YT_EXTRA_DURATION_MS = "yt_duration_ms"
 
 class MusicViewModel (application: Application) : AndroidViewModel(application) {
 
@@ -446,7 +453,7 @@ class MusicViewModel (application: Application) : AndroidViewModel(application) 
             _cutting.value = false
             Toast.makeText(
                 getApplication(),
-                if (result != null) "Guardado: ${result.displayName} (Música/DEZZNUTS)" else "No se pudo cortar este archivo",
+                com.example.creproductor.i18n.I18n.tr(getApplication(), if (result != null) "Guardado: %s (Música/DEZZNUTS)" else "No se pudo cortar este archivo").format(result?.displayName),
                 Toast.LENGTH_LONG
             ).show()
             if (result != null) {
@@ -524,20 +531,33 @@ class MusicViewModel (application: Application) : AndroidViewModel(application) 
                         _audioInfo.value = describeAudio(tracks)
                     }
 
+                    // Una canción que no se puede abrir (archivo borrado, YouTube sin red y sin copia en disco) no
+                    // debe dejar la cola parada: se avisa y se salta, hasta 3 seguidas para no recorrer toda la cola.
+                    override fun onPlayerError(error: androidx.media3.common.PlaybackException) {
+                        val app = getApplication<Application>()
+                        Toast.makeText(app, com.example.creproductor.i18n.I18n.tr(app, "No se pudo reproducir la canción"), Toast.LENGTH_SHORT).show()
+                        if (++consecutiveErrors <= 3 && controller.hasNextMediaItem()) {
+                            controller.seekToNextMediaItem()
+                            controller.prepare()
+                            controller.play()
+                        }
+                    }
+
                     override fun onPlaybackStateChanged(playbackState: Int) {
+                        if (playbackState == Player.STATE_READY) {
+                            consecutiveErrors = 0
+                            // Las canciones del inicio de YT llegan sin duración: la del archivo, para que se pueda adelantar.
+                            val d = mediaController?.duration ?: C.TIME_UNSET
+                            _currentSong.value?.takeIf { it.isYoutube && it.duration <= 0 && d != C.TIME_UNSET && d > 0 }?.let { s ->
+                                val updated = s.copy(duration = d)
+                                _currentSong.value = updated
+                                _currentQueue.value = _currentQueue.value.map { if (it.id == s.id) updated else it }
+                            }
+                        }
                         if (playbackState == Player.STATE_ENDED) {
                             _isPlaying.value = false
                             persistPosition()
 
-                            val current = _currentSong.value
-                            if (current?.isYoutube == true){
-                                val queue = _currentQueue.value
-                                val currentIndex = queue.indexOfFirst { it.id == current.id }
-                                if (currentIndex != -1 && currentIndex + 1 < queue.size){
-                                    playYtTrackAtIndex(currentIndex + 1)
-                                    return
-                                }
-                            }
                         }
                     }
 
@@ -556,10 +576,19 @@ class MusicViewModel (application: Application) : AndroidViewModel(application) 
                             val foundSong = activeQueue.find { it.id.toString() == idStr }
                                 ?: (_uiState.value as? UiState.Success)?.songs?.find { it.id.toString() == idStr }
 
-                            if (foundSong !== null) {
-                                _currentSong.value = foundSong
-                                registerSongPlay(foundSong)
-                                if (foundSong.isYoutube) ytContinue(foundSong)
+                            // Una canción de YouTube no está en la biblioteca local: si la app se cerró
+                            // desde recientes, la cola en memoria se perdió, pero el MediaItem sigue en el
+                            // servicio. Se reconstruye para que la UI no quede vacía mientras suena.
+                            val song = foundSong ?: mediaItem?.let {
+                                ytSongFromMediaItem(it, controller.duration.coerceAtLeast(0L))
+                            }
+                            if (song !== null){
+                                _currentSong.value = song
+                                if (foundSong !== null) registerSongPlay(foundSong)
+                                if (song.isYoutube) {
+                                    if (foundSong === null) restoreQueueFromController(controller, song)
+                                    ytContinue(song)
+                                }
                             }
                         }
                         // Un cambio de cola (incluida la restauración inicial de setMediaItems) no es una
@@ -568,6 +597,8 @@ class MusicViewModel (application: Application) : AndroidViewModel(application) 
                         if (reason != Player.MEDIA_ITEM_TRANSITION_REASON_PLAYLIST_CHANGED) persistPosition()
                     }
                 })
+                // El servicio sobrevive a deslizar la app fuera de recientes y puede seguir sonando.
+                restoreCurrentFromController(controller)
             },
             ContextCompat.getMainExecutor(context)
         )
@@ -709,6 +740,8 @@ class MusicViewModel (application: Application) : AndroidViewModel(application) 
         var porRuta = 0
         val t0 = SystemClock.elapsedRealtime()
         val items = queue.map { song ->
+            // YouTube: la página de la canción; el servicio pide el audio al cargarla.
+            if (song.isYoutube) return@map ytItem(song)
             val uri = playbackUri(song)
             if (uri.scheme == "file") porRuta++
             MediaItem.Builder()
@@ -842,10 +875,26 @@ class MusicViewModel (application: Application) : AndroidViewModel(application) 
         }
     }
 
+    // --- Carpetas excluidas: sus canciones no aparecen en ninguna pestaña (no se borra nada del teléfono) ---
+    private val _excludedFolders = MutableStateFlow(prefs.getStringSet("excluded_folders", emptySet()).orEmpty().toSet())
+    val excludedFolders: StateFlow<Set<String>> = _excludedFolders.asStateFlow()
+    /** Lo último escaneado sin filtrar: al volver a mostrar una carpeta no hace falta escanear de nuevo. */
+    @Volatile private var lastScanned: List<Song> = emptyList()
+
+    fun setFolderHidden(folder: String, hidden: Boolean) {
+        val set = if (hidden) _excludedFolders.value + folder else _excludedFolders.value - folder
+        _excludedFolders.value = set
+        prefs.edit { putStringSet("excluded_folders", set) }
+        publishSongs(lastScanned)
+    }
+
     private fun publishSongs(songs: List<Song>) {
+        lastScanned = songs
+        val excluded = _excludedFolders.value.map { it.trimEnd('/') + "/" }
         viewModelScope.launch(Dispatchers.Default) {
             val savedFavIds = getSavedFavoritesIds()
-            val updated = songs.withoutBrokenTwins().map { song ->
+            val visible = if (excluded.isEmpty()) songs else songs.filterNot { s -> excluded.any { s.path.startsWith(it) } }
+            val updated = visible.withoutBrokenTwins().map { song ->
                 if (savedFavIds.contains(song.id)) song.copy(isFavorite = true) else song
             }
             // Canciones que ya no están: fuera de la caché (las nuevas se resuelven en el precalentamiento).
@@ -908,7 +957,8 @@ class MusicViewModel (application: Application) : AndroidViewModel(application) 
                return
            }
 
-           if (!customQueue.isNullOrEmpty()) {
+           // Cola mixta (locales + YouTube): va por el camino general, que ya sabe cargar las dos.
+           if (!customQueue.isNullOrEmpty() && customQueue.all { it.isYoutube }) {
                val ytTracks = customQueue.map { s ->
                   com.example.creproductor.data.YtTrack(
                       s.contentUri.toString(),
@@ -922,6 +972,7 @@ class MusicViewModel (application: Application) : AndroidViewModel(application) 
                playYtQueue(ytTracks, index, isStatic = true)
                return
            }
+           if (customQueue.isNullOrEmpty()) {
 
             playYt(
                 com.example.creproductor.data.YtTrack(
@@ -933,6 +984,7 @@ class MusicViewModel (application: Application) : AndroidViewModel(application) 
                 )
             )
             return
+           }
         }
 
         val queueToUse =
@@ -993,6 +1045,8 @@ class MusicViewModel (application: Application) : AndroidViewModel(application) 
     }
 
     fun deleteYtPlaylist(playlistId: String) {
+        if (playlistId == YtOffline.PLAYLIST_ID) _ytPlaylists.value.firstOrNull { it.id == playlistId }
+            ?.tracks?.forEach { YtOffline.remove(getApplication(), it.url) }
         val updated = _ytPlaylists.value.filter { it.id != playlistId }
         saveYtPlaylists(updated)
     }
@@ -1008,6 +1062,7 @@ class MusicViewModel (application: Application) : AndroidViewModel(application) 
     }
 
     fun removeTrackFromYtPlaylist(playlistId: String, trackUrl: String) {
+        if (playlistId == YtOffline.PLAYLIST_ID) YtOffline.remove(getApplication(), trackUrl)
         val updated = _ytPlaylists.value.map { playlist ->
             if (playlist.id == playlistId) {
                 playlist.copy(tracks = playlist.tracks.filter { it.url != trackUrl })
@@ -1015,6 +1070,46 @@ class MusicViewModel (application: Application) : AndroidViewModel(application) 
         }
         saveYtPlaylists(updated)
     }
+
+    // --- Descargas sin conexión (YtOffline) ---
+    private val _ytDownloading = MutableStateFlow<Map<String, Float>>(emptyMap())
+    /** URL de página → progreso 0..1 de lo que se está descargando ahora. */
+    val ytDownloading: StateFlow<Map<String, Float>> = _ytDownloading.asStateFlow()
+    // ponytail: una descarga a la vez y solo mientras vive el proceso; WorkManager si hacen falta listas enormes.
+    private val downloadLock = kotlinx.coroutines.sync.Mutex()
+
+    fun downloadYt(tracks: List<com.example.creproductor.data.YtTrack>) {
+        val app = getApplication<Application>()
+        if (_ytPlaylists.value.none { it.id == YtOffline.PLAYLIST_ID })
+            saveYtPlaylists(listOf(com.example.creproductor.data.YtPlaylist(YtOffline.PLAYLIST_ID, com.example.creproductor.i18n.I18n.tr(app, "Descargadas"))) + _ytPlaylists.value)
+        val pending = tracks.filter { it.url !in _ytDownloading.value && !YtOffline.isDownloaded(app, it.url) }
+        pending.forEach { addTrackToYtPlaylist(YtOffline.PLAYLIST_ID, it) }
+        if (pending.isEmpty()) { toast("Ya está descargada"); return }
+        _ytDownloading.value = _ytDownloading.value + pending.associate { it.url to 0f }
+        toast(if (pending.size == 1) "Descargando para escuchar sin conexión…" else "Descargando la lista para escuchar sin conexión…")
+        viewModelScope.launch(Dispatchers.IO) {
+            var failed = 0
+            for (t in pending) downloadLock.withLock {
+                var shown = 0f
+                val ok = runCatching {
+                    YtOffline.download(app, t.url) { p ->
+                        // Solo cada 2 %: cada bloque recibido redibujaría la lista cientos de veces.
+                        if (p - shown >= 0.02f) { shown = p; _ytDownloading.value = _ytDownloading.value + (t.url to p) }
+                    }
+                }.isSuccess
+                if (!ok) { failed++; YtOffline.remove(app, t.url) }
+                _ytDownloading.value = _ytDownloading.value - t.url
+            }
+            withContext(Dispatchers.Main) {
+                if (failed == 0) toast(if (pending.size == 1) "Descargada: ya suena sin conexión" else "Lista descargada: ya suena sin conexión")
+                else toast("Algunas canciones no se pudieron descargar. Revisa tu conexión")
+            }
+        }
+    }
+
+    fun isYtDownloaded(url: String) = YtOffline.isDownloaded(getApplication(), url)
+
+    fun deleteYtDownload(url: String) = removeTrackFromYtPlaylist(YtOffline.PLAYLIST_ID, url)
 
     private var isStaticQueue = false
     fun playYtPlaylist(playlist: com.example.creproductor.data.YtPlaylist, startIndex: Int = 0){
@@ -1057,99 +1152,157 @@ class MusicViewModel (application: Application) : AndroidViewModel(application) 
             )
         }
 
-    private fun ytItem(song: Song, audioUrl: String) =
-        MediaItem.Builder().setMediaId(song.id.toString()).setUri(audioUrl)
-            .setMediaMetadata(
-                androidx.media3.common.MediaMetadata.Builder()
-                    .setTitle(song.title).setArtist(song.artist).setAlbumTitle(song.album)
-                    .setArtworkUri(song.albumArtUri).build()
-            )
-            .build()
+    // La URI es la página de la canción: el servicio pide el audio al cargarla (ver YtAudioCache) y lo guarda en disco.
+    private fun ytItem(song: Song) = MediaItem.Builder().setMediaId(song.id.toString()).setUri(song.contentUri)
+        .setMediaMetadata(androidx.media3.common.MediaMetadata.Builder()
+            .setTitle(song.title).setArtist(song.artist).setAlbumTitle(song.album).setArtworkUri(song.albumArtUri)
+            // La sesión de medios sobrevive al cierre de la app; estos extras permiten reconstruir la
+            // canción con su URL de YouTube y su duración (la URL de audio caduca y no sirve para repetirla).
+            .setExtras(Bundle().apply {
+                putString(YT_EXTRA_URL, song.contentUri.toString())
+                putLong(YT_EXTRA_DURATION_MS, song.duration)
+            })
+            .build())
+        .build()
 
     /**
-     * Reproduce una canción de YouTube Music. Su dirección de audio caduca, así que se pide justo ahora. La canción y
-     * su portada se muestran al instante y la portada oficial (iTunes) se busca a la vez que la dirección. No se guarda
-     * como "última canción" ni en recientes porque no vive en MediaStore. Al empezar se prepara la siguiente
-     * recomendada por YouTube y se añade a la cola del reproductor, así que sigue sola (y el botón siguiente de la
-     * notificación funciona). Id sintético muy negativo: no choca con los de MediaStore (>0) ni con los de CUE.
+     * Reconstruye una canción de YouTube desde el MediaItem que quedó en la sesión de medios.
+     * Devuelve null para canciones locales: esas se restauran desde `last_song_id` y la biblioteca.
      */
+    private fun ytSongFromMediaItem(item: MediaItem, durationFallbackMs: Long = 0L): Song? {
+        val id = item.mediaId.toLongOrNull() ?: return null
+        if (id > -(1L shl 61)) return null
+        val meta = item.mediaMetadata
+        val title = meta.title?.toString()?.takeIf { it.isNotBlank() } ?: return null
+        val extras = meta.extras
+        val duration = extras?.getLong(YT_EXTRA_DURATION_MS, 0L)?.takeIf { it > 0L } ?: durationFallbackMs
+        val url = extras?.getString(YT_EXTRA_URL) ?: item.localConfiguration?.uri?.toString().orEmpty()
+        return Song(
+            id = id,
+            title = title,
+            artist = meta.artist?.toString().orEmpty(),
+            album = meta.albumTitle?.toString()?.takeIf { it.isNotBlank() } ?: "YouTube Music",
+            duration = duration,
+            contentUri = Uri.parse(url),
+            albumArtUri = meta.artworkUri,
+            genre = "YouTube Music"
+        )
+    }
 
+    /** Reconstruye la cola visible desde la sesión (por si el proceso murió mientras seguía sonando). */
+    private fun restoreQueueFromController(controller: MediaController, current: Song) {
+        val allSongs = (_uiState.value as? UiState.Success)?.songs.orEmpty()
+        val items = (0 until controller.mediaItemCount).mapNotNull { index ->
+            val item = controller.getMediaItemAt(index)
+            val id = item.mediaId.toLongOrNull() ?: return@mapNotNull null
+            val fallback = if (index == controller.currentMediaItemIndex) controller.duration.coerceAtLeast(0L) else 0L
+            if (id <= -(1L shl 61)) ytSongFromMediaItem(item, fallback)
+            else allSongs.find { it.id == id }
+        }
+        if (items.size == controller.mediaItemCount && items.any { it.id == current.id }) {
+            _currentQueue.value = items
+        } else if (_currentQueue.value.none { it.id == current.id }) {
+            _currentQueue.value = listOf(current)
+        }
+    }
 
+    /** Al conectar con el servicio, muestra la canción de YouTube que sigue sonando aunque la app se haya cerrado. */
+    private fun restoreCurrentFromController(controller: MediaController) {
+        val item = controller.currentMediaItem ?: return
+        val id = item.mediaId.toLongOrNull() ?: return
+        if (id > -(1L shl 61)) return // local: lo restaura `restoreDashboardLists`
+        val song = ytSongFromMediaItem(item, controller.duration.coerceAtLeast(0L)) ?: return
+        _currentSong.value = song
+        _currentPositionMs.value = controller.currentPosition.coerceAtLeast(0L)
+        restoreQueueFromController(controller, song)
+    }
+
+    /**
+     * Reproduce la cola de YouTube Music desde [index]. Toda la cola va al reproductor con la dirección de la página de
+     * cada canción; el servicio pide el audio al cargarla (ver YtAudioCache), así que siguiente/anterior funcionan
+     * también desde la notificación y los auriculares, y la música sigue con la app cerrada. No se guarda como
+     * "última canción" ni en recientes porque no vive en MediaStore. Id sintético muy negativo: no choca con los de
+     * MediaStore (>0) ni con los de CUE.
+     */
     fun playYtTrackAtIndex(index: Int) {
         val queue = _currentQueue.value
         if (index !in queue.indices) return
-        val targetSong = queue[index]
-        val app = getApplication<Application>()
+        val controller = mediaController ?: return
+        _currentSong.value = queue[index]
+        _currentPositionMs.value = 0L
+        ytPlayed += queue[index].contentUri.toString()
+        val same = controller.mediaItemCount == queue.size &&
+            queue.indices.all { controller.getMediaItemAt(it).mediaId == queue[it].id.toString() }
+        if (same) controller.seekTo(index, 0L)
+        else controller.setMediaItems(queue.map(::ytItem), index, 0L)
+        controller.prepare()
+        controller.play()
+        // La portada y la recomendada las pone ytContinue desde onMediaItemTransition.
+    }
 
-        ytJob?.cancel()
-        ytJob = viewModelScope.launch {
-            val t0 = SystemClock.elapsedRealtime()
-            _currentSong.value = targetSong
-            _currentPositionMs.value = 0L
+    private var ytMetaJob: Job? = null
+    private var consecutiveErrors = 0
 
-            val trackUrl = targetSong.contentUri.toString()
-            ytPlayed += trackUrl
-
-            val resolved = runCatching {
-                withContext(Dispatchers.IO) { com.example.creproductor.data.YtMusic.resolve(trackUrl) }
-            }.getOrElse {
-                withContext(Dispatchers.Main) {
-                    Toast.makeText(app, com.example.creproductor.i18n.I18n.tr(app, "No se pudo reproducir la canción"), Toast.LENGTH_SHORT).show()
-                }
-                return@launch
+    /**
+     * Al entrar en una canción de YouTube: su portada oficial (iTunes) sustituye a la miniatura sin cortar el audio y,
+     * si es la última de la cola, se añade la siguiente recomendada por YouTube (la dirección ya la pidió el servicio,
+     * así que sale de la caché de [YtMusic]).
+     */
+    private fun ytContinue(song: Song) {
+        ytMetaJob?.cancel()
+        ytWarmNext(song) // antes que la portada: iTunes va en fila y no debe retrasar la siguiente
+        ytMetaJob = viewModelScope.launch {
+            val url = song.contentUri.toString()
+            launch { ytAppendRecommendation(song, url) } // en paralelo: no espera a la portada
+            val meta = withContext(Dispatchers.IO) {
+                runCatching { ytMeta(com.example.creproductor.data.YtTrack(url, song.title, song.artist, song.duration / 1000, song.albumArtUri?.toString())) }.getOrNull()
             }
-
-            val metaResult = withContext(Dispatchers.IO) {
-                ytMeta(
-                    com.example.creproductor.data.YtTrack(
-                        trackUrl,
-                        targetSong.title,
-                        targetSong.artist,
-                        targetSong.duration / 1000,
-                        targetSong.albumArtUri?.toString()
-                    )
-                )
-            }
-
-            val updatedSong = targetSong.copy(
-                duration = if (targetSong.duration > 0) targetSong.duration else resolved.durationSec * 1000,
-                album = metaResult?.album?.takeIf { it.isNotBlank() } ?: targetSong.album,
-                albumArtUri = (metaResult?.highResCoverUrl ?: targetSong.albumArtUri?.toString())?.let(Uri::parse) ?: targetSong.albumArtUri
-            )
-
-            val currentQueueList = _currentQueue.value.toMutableList()
-            val actualIndex = currentQueueList.indexOfFirst { it.id == targetSong.id }
-            if (actualIndex != -1) {
-                currentQueueList[actualIndex] = updatedSong
-                _currentQueue.value = currentQueueList
-            }
-
-            _currentSong.value = updatedSong
-
             val controller = mediaController ?: return@launch
-            controller.stop()
-            controller.clearMediaItems()
-            controller.setMediaItem(ytItem(updatedSong, resolved.audioUrl))
-            controller.prepare()
-            controller.playWhenReady = true
-            controller.play()
-
-            Log.i("DezzYt", "[+${SystemClock.elapsedRealtime() - t0} ms] Sonando pista en YT: ${updatedSong.title}")
-
-            if (!isStaticQueue && actualIndex != -1 && actualIndex == _currentQueue.value.size - 1 && _currentQueue.value.size < MAX_YT_QUEUE_SIZE && com.example.creproductor.data.YtMusic.isAutoNext(app)) {
-                ytFetchNextRecommendation(updatedSong, resolved)
+            if (meta != null) {
+                val updated = song.copy(
+                    album = meta.album.takeIf { it.isNotBlank() } ?: song.album,
+                    albumArtUri = meta.highResCoverUrl?.let(Uri::parse) ?: song.albumArtUri
+                )
+                val q = _currentQueue.value.toMutableList()
+                val i = q.indexOfFirst { it.id == song.id }
+                if (i != -1) { q[i] = updated; _currentQueue.value = q }
+                if (_currentSong.value?.id == song.id) _currentSong.value = updated
+                // Solo si cambia: reemplazar el ítem vuelve a avisar del cambio de canción y entraríamos en bucle.
+                if (i != -1 && i < controller.mediaItemCount && controller.getMediaItemAt(i).mediaId == song.id.toString() &&
+                    controller.getMediaItemAt(i).mediaMetadata.artworkUri != updated.albumArtUri)
+                    controller.replaceMediaItem(i, ytItem(updated))
             }
         }
     }
 
-    private suspend fun ytFetchNextRecommendation(current: Song, resolved: com.example.creproductor.data.YtMusic.Resolved){
+    private suspend fun ytAppendRecommendation(song: Song, url: String) {
+        val app = getApplication<Application>()
+        val queue = _currentQueue.value
+        if (isStaticQueue || queue.lastOrNull()?.id != song.id || queue.size >= MAX_YT_QUEUE_SIZE ||
+            !com.example.creproductor.data.YtMusic.isAutoNext(app)) return
+        val resolved = withContext(Dispatchers.IO) { runCatching { com.example.creproductor.data.YtMusic.resolve(url) }.getOrNull() } ?: return
         val next = resolved.related.firstOrNull {
-            it.url !in ytPlayed && it.durationSec in 60..900 && !sameTitle(it.title, current.title)
+            it.url !in ytPlayed && it.durationSec in 60..900 && !sameTitle(it.title, song.title)
         } ?: return
+        if (_currentQueue.value.lastOrNull()?.id != song.id) return
         ytPlayed += next.url
-        val song = ytSong(next, null)
-        _currentQueue.value = _currentQueue.value + song
-        Log.i("DezzYt", "Recomendada añadida al final de la cola: ${song.title}")
+        val nextSong = ytSong(next, null)
+        val controller = mediaController ?: return
+        _currentQueue.value = _currentQueue.value + nextSong
+        controller.addMediaItem(ytItem(nextSong))
+        Log.i("DezzYt", "Recomendada añadida al final de la cola: ${nextSong.title}")
+        ytWarmNext(song)
+    }
+
+    /** Pide ya la dirección de la que sigue (queda en la caché de [YtMusic]): al pasar de canción no hay espera. */
+    private fun ytWarmNext(current: Song) {
+        val q = _currentQueue.value
+        val next = q.getOrNull(q.indexOfFirst { it.id == current.id } + 1)?.takeIf { it.isYoutube } ?: return
+        val app = getApplication<Application>()
+        viewModelScope.launch(Dispatchers.IO) {
+            val metered = com.example.creproductor.data.YtMusic.saveData(app)
+            runCatching { com.example.creproductor.data.YtMusic.resolve(next.contentUri.toString(), metered) }
+        }
     }
 
     fun playYt(track: com.example.creproductor.data.YtTrack) {
@@ -1159,43 +1312,6 @@ class MusicViewModel (application: Application) : AndroidViewModel(application) 
         val quick = ytSong(track, null)
         _currentQueue.value = listOf(quick)
         playYtTrackAtIndex(0)
-    }
-
-    /** Añade al final de la cola la siguiente recomendada por YouTube (si sigues en esta canción cuando esté lista). */
-    private fun ytQueueNext(
-        current: Song,
-        resolved: com.example.creproductor.data.YtMusic.Resolved
-    ) {
-        if (!com.example.creproductor.data.YtMusic.isAutoNext(getApplication())) return
-        if (_currentQueue.value.size >= MAX_YT_QUEUE_SIZE) return
-        viewModelScope.launch {
-            // Otra subida de la misma canción (o la que ya sonó) no cuenta como recomendada.
-            val next = resolved.related.firstOrNull {
-                it.url !in ytPlayed && it.durationSec in 60..900 && !sameTitle(
-                    it.title,
-                    current.title
-                )
-            } ?: return@launch
-            ytPlayed += next.url
-            val nextResolved = runCatching {
-                withContext(Dispatchers.IO) {
-                    com.example.creproductor.data.YtMusic.resolve(next.url)
-                }
-            }.getOrNull() ?: return@launch
-            val song = ytSong(next.takeIf { it.durationSec > 0 }
-                ?: next.copy(durationSec = nextResolved.durationSec), ytMeta(next))
-            val controller = mediaController ?: return@launch
-            if (controller.currentMediaItem?.mediaId != current.id.toString()) return@launch
-            if (controller.currentMediaItemIndex != controller.mediaItemCount - 1) return@launch
-            controller.addMediaItem(ytItem(song, nextResolved.audioUrl))
-            _currentQueue.value = _currentQueue.value + song
-            Log.i("DezzYt", "siguiente recomendada en cola: ${song.title}")
-        }
-    }
-
-    /** Al pasar a una canción de YouTube que es la última de la cola, prepara la siguiente (la dirección ya está en caché). */
-    private fun ytContinue(song: Song) {
-        //Toco nukearla pq daba tokens caducados así que ta raro eso
     }
 
     fun togglePlayPause() {
@@ -1267,7 +1383,7 @@ class MusicViewModel (application: Application) : AndroidViewModel(application) 
      */
     fun applyTagSuggestions(items: List<Pair<Song, TagSuggestion>>) {
         if (items.isEmpty()) return
-        Toast.makeText(getApplication(), "Corrigiendo ${items.size} canciones…", Toast.LENGTH_SHORT)
+        Toast.makeText(getApplication(), com.example.creproductor.i18n.I18n.tr(getApplication(), "Corrigiendo %d canciones…").format(items.size), Toast.LENGTH_SHORT)
             .show()
         viewModelScope.launch {
             var ok = 0
@@ -1287,7 +1403,7 @@ class MusicViewModel (application: Application) : AndroidViewModel(application) 
             loadSongs(silent = true)
             Toast.makeText(
                 getApplication(),
-                "Se corrigieron $ok de ${items.size}",
+                com.example.creproductor.i18n.I18n.tr(getApplication(), "Se corrigieron %d de %d").format(ok, items.size),
                 Toast.LENGTH_LONG
             ).show()
         }
@@ -1352,15 +1468,6 @@ class MusicViewModel (application: Application) : AndroidViewModel(application) 
     }
 
     fun playNext() {
-        val current = _currentSong.value
-        if (current?.isYoutube == true) {
-            val queue = _currentQueue.value
-            val currentIndex = queue.indexOfFirst { it.id == current.id }
-            if (currentIndex != -1 && currentIndex + 1 < queue.size) {
-                playYtTrackAtIndex(currentIndex + 1)
-                return
-            }
-        }
         mediaController?.let { controller ->
             if (controller.hasNextMediaItem()) {
                 controller.seekToNextMediaItem()
@@ -1369,15 +1476,6 @@ class MusicViewModel (application: Application) : AndroidViewModel(application) 
     }
 
     fun playPrevious() {
-        val current = _currentSong.value
-        if (current?.isYoutube == true){
-            val queue = _currentQueue.value
-            val currentIndex = queue.indexOfFirst { it.id == current.id }
-            if (currentIndex >0){
-                playYtTrackAtIndex(currentIndex - 1)
-                return
-            }
-        }
 
         mediaController?.let { controller ->
             if (controller.hasPreviousMediaItem()) {
@@ -1478,6 +1576,16 @@ class MusicViewModel (application: Application) : AndroidViewModel(application) 
         savePlaylists(updated)
     }
 
+    /** La cola que suena, como lista nueva. Las de YouTube no entran: las listas locales guardan canciones del teléfono. */
+    fun saveQueueAsPlaylist(name: String) {
+        val ids = _currentQueue.value.filterNot { it.isYoutube }.map { it.id }.distinct()
+        if (ids.isEmpty()) return toast("La cola no tiene canciones de tu biblioteca")
+        val updated = _playlists.value + Playlist(name = name.ifBlank { com.example.creproductor.i18n.I18n.tr(getApplication(), "Cola guardada") }, songIds = ids)
+        _playlists.value = updated
+        savePlaylists(updated)
+        toastf("Lista «%s» creada con %d canciones", updated.last().name, ids.size)
+    }
+
     fun addSongsToPlaylist(playlistId: String, newSongsIds: List<Long>) {
         val updated = _playlists.value.map { playlist ->
             if (playlist.id == playlistId) {
@@ -1517,6 +1625,9 @@ class MusicViewModel (application: Application) : AndroidViewModel(application) 
         }.isSuccess
     }
 
+    private fun toastf(es: String, vararg args: Any?) =
+        Toast.makeText(getApplication(), com.example.creproductor.i18n.I18n.tr(getApplication(), es).format(*args), Toast.LENGTH_LONG).show()
+
     private fun toast(text: String) = Toast.makeText(
         getApplication(),
         com.example.creproductor.i18n.I18n.tr(getApplication(), text),
@@ -1532,11 +1643,8 @@ class MusicViewModel (application: Application) : AndroidViewModel(application) 
             playlists = _playlists.value.map { p -> p.name to p.songIds.mapNotNull { byId[it]?.path } }
         )
         viewModelScope.launch {
-            toast(
-                if (writeText(uri, backup.encode()))
-                    "Copia guardada: ${backup.playlists.size} listas y ${backup.favorites.size} favoritas"
-                else "No se pudo guardar la copia"
-            )
+            if (writeText(uri, backup.encode())) toastf("Copia guardada: %d listas y %d favoritas", backup.playlists.size, backup.favorites.size)
+            else toast("No se pudo guardar la copia")
         }
     }
 
@@ -1563,7 +1671,7 @@ class MusicViewModel (application: Application) : AndroidViewModel(application) 
             }
             _playlists.value = lists
             savePlaylists(lists)
-            toast("Copia restaurada: ${backup.playlists.size} listas y ${favIds.size} favoritas")
+            toastf("Copia restaurada: %d listas y %d favoritas", backup.playlists.size, favIds.size)
         }
     }
 
@@ -1582,13 +1690,8 @@ class MusicViewModel (application: Application) : AndroidViewModel(application) 
         val byId = librarySongs.associateBy { it.id }
         val songs = playlist.songIds.mapNotNull { byId[it] }
         viewModelScope.launch {
-            toast(
-                if (writeText(
-                        uri,
-                        M3u.write(songs)
-                    )
-                ) "\"${playlist.name}\" exportada (${songs.size} canciones)" else "No se pudo exportar la lista"
-            )
+            if (writeText(uri, M3u.write(songs))) toastf("\"%s\" exportada (%d canciones)", playlist.name, songs.size)
+            else toast("No se pudo exportar la lista")
         }
     }
 
@@ -1600,7 +1703,7 @@ class MusicViewModel (application: Application) : AndroidViewModel(application) 
             val lists = mergePlaylist(_playlists.value, name, ids)
             _playlists.value = lists
             savePlaylists(lists)
-            toast("\"$name\": ${ids.size} de ${paths.size} canciones encontradas")
+            toastf("\"%s\": %d de %d canciones encontradas", name, ids.size, paths.size)
         }
     }
 
@@ -1764,7 +1867,7 @@ class MusicViewModel (application: Application) : AndroidViewModel(application) 
             withContext(Dispatchers.Main) {
                 Toast.makeText(
                     getApplication(),
-                    "Se eliminaron $deleteCount archivos del dispositivo",
+                    com.example.creproductor.i18n.I18n.tr(getApplication(), "Se eliminaron %d archivos del dispositivo").format(deleteCount),
                     Toast.LENGTH_SHORT
                 ).show()
                 loadSongs(silent = true)
@@ -1788,7 +1891,6 @@ class MusicViewModel (application: Application) : AndroidViewModel(application) 
         savePlaylists(updated)
     }
 
-    private var ytJob: Job? = null
     fun playYtQueue(tracks: List<com.example.creproductor.data.YtTrack>, startIndex: Int = 0, isStatic: Boolean = true){
         if (tracks.isEmpty() || startIndex !in tracks.indices) return
         isStaticQueue = isStatic

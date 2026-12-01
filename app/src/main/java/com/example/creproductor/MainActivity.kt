@@ -29,6 +29,10 @@ import androidx.compose.foundation.lazy.items
 import androidx.compose.material3.*
 import androidx.compose.runtime.*
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.platform.LocalFocusManager
+import androidx.compose.ui.platform.LocalSoftwareKeyboardController
+import androidx.lifecycle.Lifecycle
+import androidx.lifecycle.compose.LifecycleEventEffect
 import com.example.creproductor.data.ArtistImageFetcher
 import coil.ImageLoader
 import coil.disk.DiskCache
@@ -68,6 +72,38 @@ import coil.Coil
 
 private const val FEEDBACK_URL = "https://github.com/Maikel-Stiven/Dezznuts/issues/new"
 
+/**
+ * Al mandar la app al fondo, suelta el foco de cualquier campo de texto y cierra el teclado.
+ * Android recuerda el campo enfocado y, al volver, reabre el IME aunque el usuario ya esté en otra
+ * pantalla (por ejemplo, el menú de una canción). Sin foco no hay teclado que reaparezca.
+ */
+@Composable
+private fun ClearImeOnBackground() {
+    val focusManager = LocalFocusManager.current
+    val keyboard = LocalSoftwareKeyboardController.current
+    LifecycleEventEffect(Lifecycle.Event.ON_STOP) {
+        focusManager.clearFocus(force = true)
+        keyboard?.hide()
+    }
+}
+
+/**
+ * Al abrir el reproductor completo, la búsqueda (por ejemplo la de YT Music) puede conservar el foco.
+ * Ocultar solo el IME no basta: al escribir o al volver a la pantalla, Android lo reabre encima del
+ * reproductor. Se suelta el foco para que el teclado no pueda abrirse desde el reproductor.
+ */
+@Composable
+private fun ClearImeOnFullPlayer(visible: Boolean) {
+    val focusManager = LocalFocusManager.current
+    val keyboard = LocalSoftwareKeyboardController.current
+    LaunchedEffect(visible) {
+        if (visible) {
+            focusManager.clearFocus(force = true)
+            keyboard?.hide()
+        }
+    }
+}
+
 class MainActivity : ComponentActivity() {
 
     private val viewModel: MusicViewModel by viewModels()
@@ -84,6 +120,9 @@ class MainActivity : ComponentActivity() {
         super.onNewIntent(intent)
         if (intent.getBooleanExtra(EXTRA_OPEN_PLAYER, false)) openPlayerRequest.value = true
     }
+
+    override fun attachBaseContext(newBase: android.content.Context) =
+        super.attachBaseContext(com.example.creproductor.i18n.AppLanguage.wrap(newBase))
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
@@ -115,6 +154,7 @@ class MainActivity : ComponentActivity() {
         com.example.creproductor.gui.NavSetting.load(this)
         setContent {
             DEZZNUTStheme {
+                ClearImeOnBackground()
                 Surface(
                     modifier = Modifier.fillMaxSize(),
                     color = MaterialTheme.colorScheme.background
@@ -130,6 +170,7 @@ class MainActivity : ComponentActivity() {
 
                     var songToEdit by remember { mutableStateOf<Song?>(null) }
                     var isPlayerFullScreenVisible by remember { mutableStateOf(false) }
+                    ClearImeOnFullPlayer(isPlayerFullScreenVisible)
                     // Notificación tocada: se abre el reproductor completo (si aún no hay canción, se muestra en cuanto cargue).
                     LaunchedEffect(openPlayerRequest.value) {
                         if (openPlayerRequest.value) { isPlayerFullScreenVisible = true; openPlayerRequest.value = false }
@@ -152,6 +193,13 @@ class MainActivity : ComponentActivity() {
                     val versionName = remember {
                         runCatching { packageManager.getPackageInfo(packageName, 0).versionName }.getOrNull() ?: "—"
                     }
+                    var checkUpdatesNow by remember { androidx.compose.runtime.mutableIntStateOf(0) }
+                    var showHiddenFolders by remember { mutableStateOf(false) }
+                    if (showHiddenFolders) {
+                        val hidden by viewModel.excludedFolders.collectAsStateWithLifecycle()
+                        com.example.creproductor.gui.HiddenFoldersDialog(hidden, { viewModel.setFolderHidden(it, false) }) { showHiddenFolders = false }
+                    }
+                    com.example.creproductor.gui.UpdateChecker(versionName, checkUpdatesNow)
                     // Escribir etiquetas en archivos de audio exige el permiso del sistema (Android 11+): se pide para
                     // las canciones afectadas y, si el usuario acepta, se ejecuta la acción pendiente.
                     var pendingWrite by remember { mutableStateOf<(() -> Unit)?>(null) }
@@ -169,7 +217,15 @@ class MainActivity : ComponentActivity() {
                     // El ⋮ de cualquier canción abre el menú de acciones (SongMenuSheet).
                     var songMenuFor by remember { mutableStateOf<Song?>(null) }
                     var songInfoFor by remember { mutableStateOf<Song?>(null) }
-                    val editSong: (Song) -> Unit = { song -> songMenuFor = song }
+                    val focusManager = LocalFocusManager.current
+                    val keyboardController = LocalSoftwareKeyboardController.current
+                    // Abrir el menú de una canción también suelta el foco: si el buscador lo conserva,
+                    // el IME queda encima de la hoja (y reaparece al volver a la app).
+                    val editSong: (Song) -> Unit = { song ->
+                        focusManager.clearFocus(force = true)
+                        keyboardController?.hide()
+                        songMenuFor = song
+                    }
                     fun openCutter(song: Song) {
                         // Las pistas de una hoja CUE son un tramo de un archivo largo: se cortaría el archivo entero.
                         if (song.cueStartMs >= 0) { Toast.makeText(this@MainActivity, com.example.creproductor.i18n.I18n.tr(this@MainActivity, "Las pistas de una hoja CUE no se pueden cortar"), Toast.LENGTH_LONG).show(); return }
@@ -193,7 +249,7 @@ class MainActivity : ComponentActivity() {
                         uri?.let(viewModel::importBackup)
                     }
                     val openM3u = rememberLauncherForActivityResult(ActivityResultContracts.OpenDocument()) { uri ->
-                        uri?.let { viewModel.importM3u(it, displayName(it)?.substringBeforeLast('.') ?: "Lista importada") }
+                        uri?.let { viewModel.importM3u(it, displayName(it)?.substringBeforeLast('.') ?: com.example.creproductor.i18n.I18n.tr(this@MainActivity, "Lista importada")) }
                     }
                     var playlistToExport by remember { mutableStateOf<com.example.creproductor.data.Playlist?>(null) }
                     val saveM3u = rememberLauncherForActivityResult(ActivityResultContracts.CreateDocument("audio/x-mpegurl")) { uri ->
@@ -220,6 +276,8 @@ class MainActivity : ComponentActivity() {
                             AppAction.ClearImageCache -> showClearImageCacheDialog = true
                             AppAction.HiFiAudio -> showHiFiAudioDialog = true
                             AppAction.About -> showAboutDialog = true
+                            AppAction.CheckUpdates -> checkUpdatesNow++
+                            AppAction.HiddenFolders -> showHiddenFolders = true
                             AppAction.Options -> if (navStyle == com.example.creproductor.gui.NavStyle.BOTTOM) section = AppSection.SETTINGS else showOptionsScreen = true
                             AppAction.Stats -> showStatsDialog = true
                             AppAction.SendFeedback -> {
@@ -368,7 +426,7 @@ class MainActivity : ComponentActivity() {
                                                 onSeekTo = { pos -> viewModel.seekTo(pos)},
                                                 onSongSelected = {song -> viewModel.playSong(song, customQueue = activeSongsQueue)},
                                                 onToggleRepeatMode = {viewModel.toggleRepeatMode()},
-                                                onRemoveQueue = {song -> viewModel.removeFromQueue(song)},
+                                                onRemoveQueue = {song -> viewModel.removeFromQueue(song)}, onSaveQueue = { viewModel.saveQueueAsPlaylist(it) },
                                                 onMoveQueueItem = { from, to -> viewModel.moveQueueItem(from, to) },
                                                 onDismiss = { isPlayerFullScreenVisible = false },
                                                 onToggleFavorite = { song -> viewModel.toggleFavorite(song) }

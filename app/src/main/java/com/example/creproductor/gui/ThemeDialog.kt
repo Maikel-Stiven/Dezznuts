@@ -1,5 +1,6 @@
 package com.example.creproductor.gui
 
+import com.example.creproductor.i18n.tr
 import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
@@ -50,7 +51,7 @@ fun ThemeDialog(
                     .padding(20.dp)
             ) {
                 Text(
-                    text = "Cambiar aspectos",
+                    text = tr("Cambiar aspectos"),
                     style = MaterialTheme.typography.titleLarge,
                     fontWeight = FontWeight.Bold,
                     color = MaterialTheme.colorScheme.onSurface
@@ -102,12 +103,12 @@ fun ThemeDialog(
                                 Spacer(modifier = Modifier.width(10.dp))
                                 Column{
                                     Text(
-                                        text = style.label,
+                                        text = tr(style.label),
                                         style = MaterialTheme.typography.titleMedium,
                                         color = MaterialTheme.colorScheme.onSurface
                                     )
                                     Text(
-                                        text = style.description,
+                                        text = tr(style.description),
                                         style = MaterialTheme.typography.bodySmall,
                                         color = MaterialTheme.colorScheme.onSurfaceVariant
                                     )
@@ -123,7 +124,7 @@ fun ThemeDialog(
                         ) {
                             Column(modifier = Modifier.weight(1f)) {
                                 Text(
-                                    text = "Color adaptativo",
+                                    text = tr("Color adaptativo"),
                                     style = MaterialTheme.typography.titleMedium,
                                     color = MaterialTheme.colorScheme.onSurfaceVariant
                                 )
@@ -139,7 +140,7 @@ fun ThemeDialog(
                             color = MaterialTheme.colorScheme.outlineVariant
                         )
                         Text(
-                            text = "Colores estáticos",
+                            text = tr("Colores estáticos"),
                             style = MaterialTheme.typography.labelLarge,
                             color = if (isAdaptiveAccent) MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.7f)
                             else MaterialTheme.colorScheme.primary,
@@ -185,7 +186,7 @@ fun ThemeDialog(
                                 Spacer(modifier = Modifier.width(10.dp))
 
                                 Text(
-                                    text = preset.label,
+                                    text = tr(preset.label.trim()),
                                     style = MaterialTheme.typography.bodyLarge,
                                     color = if (isAdaptiveAccent)
                                         MaterialTheme.colorScheme.onSurface.copy(alpha = 0.4f)
@@ -206,7 +207,7 @@ fun ThemeDialog(
                                     modifier = Modifier.fillMaxWidth(),
                                     shape = MaterialTheme.shapes.small
                                 ) {
-                                    Text("Seleccionar color")
+                                    Text(tr("Seleccionar color"))
                                 }
                                 if (showColorPicker){
                                     Spacer(modifier = Modifier.height(12.dp))
@@ -227,7 +228,7 @@ fun ThemeDialog(
                     modifier = Modifier.align(Alignment.End),
                     shape = MaterialTheme.shapes.small
                 ) {
-                    Text("Cancelar", style = MaterialTheme.typography.labelLarge)
+                    Text(tr("Cancelar"), style = MaterialTheme.typography.labelLarge)
                 }
             }
         }
@@ -268,9 +269,9 @@ private fun ColorPickerPanel(
     onColorChanged: (Color) -> Unit
 ){
     val argb = currentColor.toArgb()
-    var r by remember (currentColor) { mutableFloatStateOf((argb shr 16 and 0xFF).toFloat())}
-    var g by remember (currentColor) { mutableFloatStateOf((argb shr 8 and 0xFF).toFloat()) }
-    var  b by remember(currentColor) {mutableFloatStateOf((argb and 0xFF).toFloat())}
+    var r by remember { mutableFloatStateOf((argb shr 16 and 0xFF).toFloat())}
+    var g by remember { mutableFloatStateOf((argb shr 8 and 0xFF).toFloat()) }
+    var  b by remember {mutableFloatStateOf((argb and 0xFF).toFloat())}
 
     fun update(){
         onColorChanged(Color(r.toInt(), g.toInt(), b.toInt()))
@@ -308,14 +309,14 @@ private fun ColorPickerPanel(
         Text("R: ${r.toInt()}", style = MaterialTheme.typography.bodySmall)
         Slider(
             value = r,
-            onValueChange = {r = it; update()},
+            onValueChange = { r = it }, onValueChangeFinished = { update() },
             valueRange = 0f..255f
         )
 
         Text("G: ${g.toInt()}", style = MaterialTheme.typography.bodySmall)
         Slider(
             value = g,
-            onValueChange = {g = it; update()},
+            onValueChange = { g = it }, onValueChangeFinished = { update() },
             valueRange = 0f..255f
         )
 
@@ -323,7 +324,7 @@ private fun ColorPickerPanel(
         Text("B: ${b.toInt()}", style = MaterialTheme.typography.bodySmall)
         Slider(
             value = b,
-            onValueChange = {b = it; update()},
+            onValueChange = { b = it }, onValueChangeFinished = { update() },
             valueRange = 0f..255f
         )
 
