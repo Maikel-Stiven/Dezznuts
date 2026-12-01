@@ -73,7 +73,7 @@ object YtMusic {
                     title = cleanTitleName,
                     artist = cleanArtistName.ifEmpty { "Artista desconocido" },
                     durationSec = item.duration,
-                    thumbnail = item.thumbnails.maxByOrNull { t -> t.width }?.url
+                    thumbnail = item.thumbnails.maxByOrNull { t -> t.width }?.url?.let(::upgradeThumbnailUrl)
                 )
             }
     }
@@ -111,7 +111,7 @@ object YtMusic {
                     title = cleanTitleName,
                     artist = cleanArtistName.ifEmpty { "Artista desconocido" },
                     durationSec = item.duration,
-                    thumbnail = item.thumbnails.maxByOrNull { t -> t.width }?.url
+                    thumbnail = item.thumbnails.maxByOrNull { t -> t.width }?.url?.let(::upgradeThumbnailUrl)
                 )
             }
         Resolved(audio, related, info.duration).also { synchronized(cache) { cache[trackUrl] = it } }.also { locks.remove(trackUrl) }
@@ -129,6 +129,24 @@ object YtMusic {
             !hasPrefix -> p.cleanTitle.ifBlank { raw }
             pa.isNotEmpty() && a.isNotEmpty() && (a.contains(pa) || pa.contains(a)) -> p.cleanTitle.ifBlank { raw }
             else -> raw
+        }
+    }
+
+    fun upgradeThumbnailUrl(rawUrl: String): String {
+        if (rawUrl.isBlank()) return rawUrl
+        return when {
+            rawUrl.contains("googleusercontent.com") || rawUrl.contains("ggpht.com") -> {
+                when {
+                    Regex("=w\\d+-h\\d+").containsMatchIn(rawUrl) ->
+                        rawUrl.replace(Regex("=w\\d+-h\\d+[^&?]*"),  "=w800-h800-l90-rj")
+                    Regex("=s\\d+").containsMatchIn(rawUrl) ->
+                        rawUrl.replace(Regex("=s\\d+[^&?]*"), "=s800-c-k-c0x00ffffff-no-rj")
+                    else -> rawUrl
+                }
+            }
+            rawUrl.contains("ytimg.com/vi/") || rawUrl.contains("youtube.com/vi/") ->
+                rawUrl.replace(Regex("/(default|mqdefault|hqdefault|sddefault)\\.(jpg|webp)"), "/maxresdefault.$2")
+            else -> rawUrl
         }
     }
 

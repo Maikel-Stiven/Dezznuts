@@ -1,10 +1,9 @@
 package com.example.creproductor.gui
 
-import com.example.creproductor.i18n.tr
 
+import com.example.creproductor.i18n.tr
 import androidx.activity.compose.BackHandler
 import com.example.creproductor.data.coverModel
-import androidx.compose.animation.core.animateFloat
 import androidx.compose.animation.core.Spring
 import androidx.compose.animation.core.animate
 import androidx.compose.animation.core.spring
@@ -27,7 +26,6 @@ import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.foundation.layout.WindowInsets
-import androidx.compose.foundation.layout.aspectRatio
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxHeight
 import androidx.compose.foundation.layout.fillMaxWidth
@@ -95,7 +93,6 @@ import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.font.FontWeight
-import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.zIndex
@@ -107,6 +104,8 @@ import com.example.creproductor.data.isYoutube
 import java.util.concurrent.TimeUnit
 import kotlin.math.absoluteValue
 import kotlinx.coroutines.Dispatchers
+import androidx.compose.material.icons.filled.MotionPhotosOn
+import androidx.compose.material.icons.outlined.MotionPhotosOff
 
 /**
  * Reproductor a pantalla completa, superpuesto sobre el resto de la app.
@@ -231,7 +230,16 @@ fun FullScreenPlayer(
         color = MaterialTheme.colorScheme.background
     ) {
         val coverContext = LocalContext.current
-        val animatedCoverOn = remember { isAnimatedCoverOn(coverContext) }
+        val visualEffectsEnabled = rememberVisualEffectsEnabled()
+        val coverPlayer = remember(coverContext) { AnimatedCoverPlayer(coverContext) }
+        var animatedCoverOn by remember { mutableStateOf(isAnimatedCoverOn(coverContext))}
+
+        androidx.compose.runtime.DisposableEffect(Unit) {
+            onDispose { coverPlayer.release() }
+        }
+        LaunchedEffect(animatedCoverOn) {
+            if (!animatedCoverOn) coverPlayer.release()
+        }
         val (tiltX, tiltY) = rememberCoverTilt(remember { isCoverMotionOn(coverContext) })
         Box(Modifier.fillMaxSize()) {
         CoverBackdrop(song, isPlaying)
@@ -330,18 +338,39 @@ fun FullScreenPlayer(
                 ) {
                     if (currentPagerSong?.coverModel != null) {
                         val context = LocalContext.current
+                        var resolvedCover by remember (currentPagerSong.id, currentPagerSong.coverModel) {
+                            mutableStateOf<Any?>(currentPagerSong.coverModel)
+                        }
+                        LaunchedEffect(currentPagerSong.id) {
+                            if (currentPagerSong.isYoutube){
+                                val rawUrl = currentPagerSong.albumArtUri?.toString().orEmpty()
+                                if (rawUrl.isNotBlank()){
+                                    resolvedCover = com.example.creproductor.innertube.ArtboxFetcher.getHdCoverUrl(
+                                        artist = currentPagerSong.artist,
+                                        title = currentPagerSong.title,
+                                        fallbackUrl = rawUrl
+                                    )
+                                }
+                            }
+                        }
                         AsyncImage(
                             model = ImageRequest.Builder(context)
-                                .data(currentPagerSong.coverModel)
+                                .data(resolvedCover)
                                 .fetcherDispatcher(Dispatchers.IO)
                                 .decoderDispatcher(Dispatchers.IO)
                                 .crossfade(true)
                                 .build(),
                             contentDescription = tr("Portada"),
+                            onError = {
+                                if (resolvedCover != currentPagerSong.coverModel){
+                                    resolvedCover = currentPagerSong.coverModel
+                                }
+                            },
                             modifier = Modifier.fillMaxSize(),
                             contentScale = ContentScale.Crop
                         )
-                        if (currentPagerSong != null) AnimatedCoverLayer(currentPagerSong, isPlaying, page == pagerState.currentPage && animatedCoverOn)
+
+                        AnimatedCoverLayer(song = currentPagerSong, isPlaying, active = page == pagerState.currentPage && animatedCoverOn, coverPlayer = coverPlayer)
                     } else {
                         Icon(
                             imageVector = Icons.Default.MusicNote,
@@ -441,10 +470,25 @@ fun FullScreenPlayer(
             // Acciones secundarias
             Row(
                 modifier = Modifier.fillMaxWidth(),
-                horizontalArrangement = Arrangement.SpaceBetween
+                horizontalArrangement = Arrangement.SpaceBetween,
+                verticalAlignment = Alignment.CenterVertically
             ) {
                 IconButton(onClick = onOpenEqualizer) {
                     Icon(Icons.Default.Tune, contentDescription = tr("Ecualizador"), tint = MaterialTheme.colorScheme.onSurface.copy(alpha = 0.7f))
+                }
+
+                if (visualEffectsEnabled){
+                    IconButton(onClick = {
+                        val next = !animatedCoverOn
+                        animatedCoverOn = next
+                        setAnimatedCover(coverContext, next)
+                    }){
+                        Icon(
+                            imageVector = if (animatedCoverOn) Icons.Default.MotionPhotosOn else Icons.Outlined.MotionPhotosOff,
+                            contentDescription = tr(if (animatedCoverOn) "Desactivar portada animada" else "Activar portada animada"),
+                            tint = if (animatedCoverOn) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurface.copy(alpha = 0.7f)
+                        )
+                    }
                 }
                 IconButton(onClick = {
                     showQueueBottomSheet = true

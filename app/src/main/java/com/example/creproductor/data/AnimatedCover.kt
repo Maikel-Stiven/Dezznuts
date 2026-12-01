@@ -40,10 +40,20 @@ object AnimatedCover {
         if (o.has("error") || !sameSong) null else o.optString("animated").takeIf { it.startsWith("https://") }
     }.getOrNull()
 
-    private fun key(song: Song) = "${song.artist.trim().lowercase()}|${song.album.trim().lowercase()}"
+    private fun cleanArtist(song: Song): String =
+        YtMusic.cleanArtist(song.artist).trim()
 
+    private fun cleanTitle(song: Song): String=
+        YtMusic.cleanTitle(song.title, cleanArtist(song)).trim()
+
+    private fun key(song: Song): String{
+        val artist = cleanArtist(song).lowercase()
+        val album = realAlbum(song).trim().lowercase()
+        return if (album.isNotEmpty()) "$artist|$album"
+        else "$artist|t:${cleanTitle(song).lowercase()}"
+    }
     private fun cacheFile(context: Context, song: Song) =
-        File(File(context.cacheDir, "animated_cover_v2"), "${key(song).hashCode().toUInt().toString(16)}.txt")
+        File(File(context.cacheDir, "animated_cover_v3"), "${key(song).hashCode().toUInt().toString(16)}.txt")
 
     /** Álbum de verdad: la etiqueta provisional "YouTube Music" no es un álbum (iTunes lo averigua por título y artista). */
     private fun realAlbum(song: Song) =
@@ -68,6 +78,8 @@ object AnimatedCover {
     private var blockedUntil = 0L
     private val failedAt = ConcurrentHashMap<String, Long>()
 
+
+
     private suspend fun ask(song: Song, album: String): String? = gate.withLock {
         val now = SystemClock.elapsedRealtime()
         if (now < blockedUntil) throw IOException("limitado")
@@ -77,7 +89,9 @@ object AnimatedCover {
     }
 
     private fun askNow(song: Song, album: String): String? {
-        val url = "$BASE?s=${enc(song.title)}&a=${enc(song.artist)}&al=${enc(album)}&d=${song.duration / 1000}"
+        val title = cleanTitle(song)
+        val artist = cleanArtist(song)
+        val url = "$BASE?s=${enc(title)}&a=${enc(artist)}&al=${enc(album)}&d=${song.duration / 1000}"
         val c = URL(url).openConnection() as HttpURLConnection
         val body = try {
             c.connectTimeout = 8000; c.readTimeout = 8000
@@ -88,7 +102,7 @@ object AnimatedCover {
             if (c.responseCode != 200) throw IOException("HTTP ${c.responseCode}")
             c.inputStream.bufferedReader().use { it.readText() }
         } finally { c.disconnect() }
-        return parse(body, song.title, song.artist)
+        return parse(body, title, artist)
     }
 
     /**
@@ -99,6 +113,8 @@ object AnimatedCover {
      */
     suspend fun find(context: Context, song: Song): String? {
         if (!eligible(song)) return null
+        val title = cleanTitle(song)
+        val artist = cleanArtist(song)
         val f = cacheFile(context, song)
         val k = key(song)
         failedAt[k]?.let { if (SystemClock.elapsedRealtime() - it < RETRY_FAIL_MS) throw IOException("falló hace poco") }
@@ -106,7 +122,7 @@ object AnimatedCover {
             return f.readText().takeIf { it != NONE }
         }
         val album = realAlbum(song)
-        val candidates = (listOf(album, baseAlbum(album)) + CoverFetcher.albumCandidates(song.title, song.artist))
+        val candidates = (listOf(album, baseAlbum(album)) + CoverFetcher.albumCandidates(title,artist))
             .filter { it.isNotBlank() && !it.startsWith("<") }.distinct().take(4)
         var failed: IOException? = null
         var answered = 0

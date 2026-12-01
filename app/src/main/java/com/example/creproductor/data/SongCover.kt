@@ -63,7 +63,7 @@ class SongCoverFetcher(
     override suspend fun fetch(): FetchResult? = withContext(Dispatchers.IO) {
         if (missingMarker().exists()) return@withContext null
 
-        val bytes = readFromCache() ?: readFromWeb() ?: readFromMediaStore() ?: extractAndCache()
+        val bytes = readFromCache() ?: readFromWeb() ?: extractAndCache() ?: readFromMediaStore()
         if (bytes == null) {
             // Sin arte: se recuerda para no volver a abrir el archivo en cada aparición.
             runCatching { missingMarker().apply { parentFile?.mkdirs() }.writeText("") }
@@ -84,14 +84,26 @@ class SongCoverFetcher(
 
     /** Miniatura de YouTube Music (https): se descarga una vez y queda en el mismo caché que las demás. */
     private fun readFromWeb(): ByteArray? {
-        val uri = model.albumArtUri?.takeIf { it.scheme == "https" } ?: return null
-        val bytes = runCatching {
-            val c = java.net.URL(uri.toString()).openConnection() as java.net.HttpURLConnection
-            try {
-                c.connectTimeout = 8000; c.readTimeout = 8000
-                if (c.responseCode == 200) c.inputStream.use { it.readBytes() } else null
-            } finally { c.disconnect() }
-        }.getOrNull()?.takeIf { it.isNotEmpty() } ?: return null
+        val raw = model.albumArtUri?.takeIf { it.scheme == "https" }?.toString() ?: return null
+        val upgraded = YtMusic.upgradeThumbnailUrl(raw)
+        val candidates = buildList {
+            add(upgraded)
+            if (upgraded.contains("/maxresdefault.")){
+                add(upgraded.replace("/maxresdefault.", "/sddefault."))
+                add(upgraded.replace("/maxresdefault.", "/hqdefault."))
+            }
+            if (upgraded != raw) add(raw)
+        }.distinct()
+        val bytes = candidates.firstNotNullOfOrNull { candidateUrl ->
+            runCatching {
+                val c = java.net.URL(candidateUrl).openConnection() as java.net.HttpURLConnection
+                try {
+                    c.connectTimeout = 8000; c.readTimeout = 8000
+                    if (c.responseCode == 200) c.inputStream.use { it.readBytes() } else null
+                } finally { c.disconnect() }
+            }.getOrNull()?.takeIf { it.isNotEmpty() }
+        } ?: return  null
+
         runCatching { cacheFile().apply { parentFile?.mkdirs() }.writeBytes(bytes) }
         return bytes
     }
@@ -143,9 +155,9 @@ class SongCoverFetcher(
         context.contentResolver.openInputStream(model.contentUri)?.use { FlacTags.picture(it) }
     }.getOrNull()
 
-    private fun cacheFile() = File(context.cacheDir, "covers/${model.cacheKey}.img")
+    private fun cacheFile() = File(context.cacheDir, "covers_v2/${model.cacheKey}.img")
 
-    private fun missingMarker() = File(context.cacheDir, "covers/${model.cacheKey}.none")
+    private fun missingMarker() = File(context.cacheDir, "covers_v2/${model.cacheKey}.none")
 
     class Factory(private val context: Context) : Fetcher.Factory<SongCover> {
         override fun create(data: SongCover, options: Options, imageLoader: ImageLoader): Fetcher =
@@ -155,7 +167,8 @@ class SongCoverFetcher(
 
 /** Tamaño y limpieza del caché de carátulas extraídas (compartido con el diálogo de caché). */
 object SongCoverCache {
-    private const val DIR = "covers"
+    private const val DIR = "covers_v2"
+    private const val LEGACY_DIR = "covers"
 
     fun size(context: Context): Long {
         val dir = File(context.cacheDir, DIR)
@@ -164,6 +177,7 @@ object SongCoverCache {
 
     fun clear(context: Context) {
         File(context.cacheDir, DIR).deleteRecursively()
+        File(context.cacheDir, LEGACY_DIR).deleteRecursively()
     }
 
     /** Tras editar una carátula: la extraída del archivo ya no vale. */
