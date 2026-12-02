@@ -949,6 +949,7 @@ class MusicViewModel (application: Application) : AndroidViewModel(application) 
         // Una canción de YouTube Music no tiene archivo: su "uri" es la dirección de la página y el audio se pide al
         // abrirla. Así también suenan desde Reproducción reciente, Más reproducidas o la cola.
         if (song.isYoutube) {
+            ytRadioJob?.cancel()
            val currentQueue = _currentQueue.value
            val targetIndex = currentQueue.indexOfFirst { it.id == song.id }
 
@@ -1241,6 +1242,7 @@ class MusicViewModel (application: Application) : AndroidViewModel(application) 
     }
 
     private var ytMetaJob: Job? = null
+    private var ytRadioJob: Job? = null
     private var consecutiveErrors = 0
 
     /**
@@ -1275,22 +1277,34 @@ class MusicViewModel (application: Application) : AndroidViewModel(application) 
         }
     }
 
-    private suspend fun ytAppendRecommendation(song: Song, url: String) {
+    private suspend fun ytAppendRecommendation(song: Song, url: String){
         val app = getApplication<Application>()
         val queue = _currentQueue.value
         if (isStaticQueue || queue.lastOrNull()?.id != song.id || queue.size >= MAX_YT_QUEUE_SIZE ||
             !com.example.creproductor.data.YtMusic.isAutoNext(app)) return
-        val resolved = withContext(Dispatchers.IO) { runCatching { com.example.creproductor.data.YtMusic.resolve(url) }.getOrNull() } ?: return
-        val next = resolved.related.firstOrNull {
-            it.url !in ytPlayed && it.durationSec in 60..900 && !sameTitle(it.title, song.title)
-        } ?: return
-        if (_currentQueue.value.lastOrNull()?.id != song.id) return
-        ytPlayed += next.url
-        val nextSong = ytSong(next, null)
+
+        val batch = withContext(Dispatchers.IO){
+            runCatching { com.example.creproductor.data.YtMusic.fetchRadioQueue(url, limit = 49) }
+                .getOrNull()
+                ?.takeIf { it.isNotEmpty() }
+                ?: runCatching { com.example.creproductor.data.YtMusic.resolve(url).related }
+                    .getOrDefault(emptyList())
+        }
+        if (batch.isEmpty() || _currentQueue.value.lastOrNull()?.id != song.id) return
+
+        val maxToAdd = (MAX_YT_QUEUE_SIZE - _currentQueue.value.size).coerceAtLeast(0)
+        val filtered = batch.filter {
+            it.url !in ytPlayed && it.durationSec in 30..1200 && !sameTitle(it.title, song.title)
+        }.take(maxToAdd)
+
+        if (filtered.isEmpty()) return
+        filtered.forEach { ytPlayed += it.url }
+
+        val newSongs = filtered.map { ytSong(it, null) }
         val controller = mediaController ?: return
-        _currentQueue.value = _currentQueue.value + nextSong
-        controller.addMediaItem(ytItem(nextSong))
-        Log.i("DezzYt", "Recomendada añadida al final de la cola: ${nextSong.title}")
+        _currentQueue.value = _currentQueue.value + newSongs
+        controller.addMediaItems(newSongs.map(::ytItem))
+        android.util.Log.i("DezzYt", "Cola radio extendida al final: +${newSongs.size} canciones")
         ytWarmNext(song)
     }
 
@@ -1306,13 +1320,46 @@ class MusicViewModel (application: Application) : AndroidViewModel(application) 
     }
 
     fun playYt(track: com.example.creproductor.data.YtTrack) {
+        ytRadioJob?.cancel()
         isStaticQueue = false
         ytPlayed.clear()
         ytPlayed += track.url
         val quick = ytSong(track, null)
         _currentQueue.value = listOf(quick)
         playYtTrackAtIndex(0)
+
+        val app = getApplication<Application>()
+        if (!com.example.creproductor.data.YtMusic.isAutoNext(app)) return
+
+        ytRadioJob = viewModelScope.launch {
+            val batch = withContext(Dispatchers.IO){
+                runCatching { com.example.creproductor.data.YtMusic.fetchRadioQueue(track.url, limit = 49) }
+                    .getOrNull()
+                    ?.takeIf { it.isNotEmpty() }
+                    ?: runCatching { com.example.creproductor.data.YtMusic.resolve(track.url).related }
+                        .getOrDefault(emptyList())
+            }
+            if (batch.isEmpty() || isStaticQueue) return@launch
+            if (_currentQueue.value.firstOrNull()?.contentUri?.toString() != track.url) return@launch
+
+            val maxToAdd = (MAX_YT_QUEUE_SIZE - _currentQueue.value.size).coerceAtLeast(0)
+            val filtered = batch.filter {
+                it.url !in ytPlayed && it.durationSec in 30..1200 && !sameTitle(it.title, track.title)
+            }.take(maxToAdd)
+
+            if (filtered.isEmpty()) return@launch
+            filtered.forEach { ytPlayed += it.url }
+
+            val newSongs = filtered.map { ytSong(it, null) }
+            val controller = mediaController ?: return@launch
+
+            _currentQueue.value = _currentQueue.value + newSongs
+            controller.addMediaItems(newSongs.map(::ytItem))
+            android.util.Log.i("DezzYt", "Cola cargada en lote: +${newSongs.size} canciones")
+            _currentSong.value?.let { ytWarmNext(it) }
+        }
     }
+
 
     fun togglePlayPause() {
         mediaController?.let { controller ->
@@ -1892,6 +1939,8 @@ class MusicViewModel (application: Application) : AndroidViewModel(application) 
     }
 
     fun playYtQueue(tracks: List<com.example.creproductor.data.YtTrack>, startIndex: Int = 0, isStatic: Boolean = true){
+        ytRadioJob?.cancel()
+
         if (tracks.isEmpty() || startIndex !in tracks.indices) return
         isStaticQueue = isStatic
         val limitedTracks = tracks.take(MAX_YT_QUEUE_SIZE)

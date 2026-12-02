@@ -1,5 +1,6 @@
 package com.example.creproductor.data
 
+import okhttp3.HttpUrl.Companion.toHttpUrlOrNull
 import java.io.IOException
 import java.net.HttpURLConnection
 import java.net.URL
@@ -12,6 +13,8 @@ import org.schabi.newpipe.extractor.exceptions.ReCaptchaException
 import org.schabi.newpipe.extractor.services.youtube.linkHandler.YoutubeSearchQueryHandlerFactory
 import org.schabi.newpipe.extractor.stream.StreamInfo
 import org.schabi.newpipe.extractor.stream.StreamInfoItem
+import org.json.JSONArray
+import org.json.JSONObject
 
 /** Una canción de YouTube Music tal como la devuelve la búsqueda. */
 data class YtTrack(
@@ -175,6 +178,142 @@ object YtMusic {
     /** "Artista - Topic" / "ArtistaVEVO" → "Artista", para buscar la portada oficial. */
     fun cleanArtist(raw: String) = raw.replace(Regex("(?i)\\s*-\\s*topic$"), "").replace(Regex("(?i)vevo$"), "").trim()
 
+    private val VIDEO_ID_REGEX = Regex("(?:[?&]v=|youtu\\.be/)([a-zA-Z0-9_-]{11})")
+
+    fun extractVideoId(url: String): String? =
+        VIDEO_ID_REGEX.find(url)?.groupValues?.get(1)
+
+    fun fetchRadioQueue(trackUrl: String, limit: Int = 49): List<YtTrack> {
+        val videoId = extractVideoId(trackUrl) ?: return emptyList()
+        val payload = JSONObject().apply {
+            put("context", JSONObject().put("client", JSONObject().apply {
+                put("clientName", "WEB_REMIX")
+                put("clientVersion", "1.20260101.01.00")
+                put("hl", "es")
+                put("gl", "CO")
+            }))
+            put("videoId", videoId)
+            put("playlistId", "RDAMVM$videoId")
+            put("isAudioOnly", true)
+        }.toString().toByteArray(Charsets.UTF_8)
+
+        val conn = (URL("https://music.youtube.com/youtubei/v1/next?prettyPrint=false")
+            .openConnection() as HttpURLConnection).apply {
+            connectTimeout = 10_000
+            readTimeout = 10_000
+            requestMethod = "POST"
+            doOutput = true
+            setRequestProperty("Content-Type", "application/json; charset=UTF-8")
+            setRequestProperty("User-Agent", Http.USER_AGENT_STRING)
+            setRequestProperty("Origin", "https://music.youtube.com")
+            setRequestProperty("Referer", "https://music.youtube.com/")
+            setRequestProperty("X-YouTube-Client-Name", "67")
+            setRequestProperty("X-YouTube-Client-Version", "1.20260101.01.00")
+        }
+
+        val rawJson = try {
+            conn.outputStream.use { it.write(payload) }
+            val code = conn.responseCode
+            if (code == 429) throw ReCaptchaException("YouTube pide verificación", conn.url.toString())
+            if (code !in 200..299) throw IOException("HTTP $code en next")
+            conn.inputStream.bufferedReader(Charsets.UTF_8).use { it.readText() }
+        } finally {
+            conn.disconnect()
+        }
+
+        return  parseRadioContents(rawJson, excludeVideoId = videoId, limit = limit)
+    }
+
+    private fun parseRadioContents(rawJson: String, excludeVideoId: String, limit: Int): List<YtTrack> {
+        val contents = JSONObject(rawJson)
+            .optJSONObject("contents")
+            ?.optJSONObject("singleColumnMusicWatchNextResultsRenderer")
+            ?.optJSONObject("tabbedRenderer")
+            ?.optJSONObject("watchNextTabbedResultsRenderer")
+            ?.optJSONArray("tabs")
+            ?.optJSONObject(0)
+            ?.optJSONObject("tabRenderer")
+            ?.optJSONObject("content")
+            ?.optJSONObject("musicQueueRenderer")
+            ?.optJSONObject("content")
+            ?.optJSONObject("playlistPanelRenderer")
+            ?.optJSONArray("contents") ?: return emptyList()
+
+        val result = ArrayList<YtTrack>(minOf(contents.length(), limit))
+        val seenIds = HashSet<String>(limit + 1).apply { add(excludeVideoId) }
+
+        for (i in 0 until contents.length()){
+            if (result.size >= limit) break
+            val renderer = contents.optJSONObject(i)
+                ?.optJSONObject("playlistPanelVideoRenderer") ?: continue
+
+            val vid = renderer.optString("videoId").takeIf { it.isNotBlank() } ?: continue
+            if (!seenIds.add(vid)) continue
+
+            val rawTitle = firstRunText(renderer.optJSONObject("title")) ?: continue
+            if (UGC_FILTER.any { rawTitle.lowercase().contains(it) }) continue
+
+            val durationSec = parseDurationSec(firstRunText(renderer.optJSONObject("lengthText")))
+            if (durationSec !in 30L..1200L) continue
+
+            val rawArtist = extractArtistFromByline(renderer.optJSONObject("longBylineText"))
+                ?: extractArtistFromByline(renderer.optJSONObject("shortBylineText"))
+                    .orEmpty()
+            val cleanedArtist = cleanArtist(rawArtist).ifEmpty { "Artista desconocido" }
+            val cleanedTitle = cleanTitle(rawTitle, cleanedArtist)
+
+            val thumbs = renderer.optJSONObject("thumbnail")?.optJSONArray("thumbnails")
+            val bestThumb = bestThumbnailUrl(thumbs)?.let(::upgradeThumbnailUrl)
+
+            result.add(
+                YtTrack(
+                    url = "https://music.youtube.com/watch?v=$vid",
+                    title = cleanedTitle,
+                    artist = cleanedArtist,
+                    durationSec = durationSec,
+                    thumbnail = bestThumb
+                )
+            )
+        }
+        return result
+    }
+    private fun firstRunText(obj: JSONObject?): String? =
+        obj?.optJSONArray("runs")?.optJSONObject(0)?.optString("text")?.takeIf { it.isNotBlank() }
+
+    private fun extractArtistFromByline(byline: JSONObject?): String? {
+        val runs = byline?.optJSONArray("runs") ?: return  null
+        val sb = StringBuilder()
+        for (i in 0 until runs.length()){
+            val text = runs.optJSONObject(i)?.optString("text").orEmpty()
+            if (text.contains("•")) break
+            sb.append(text)
+        }
+        return sb.toString().trim().takeIf { it.isNotEmpty() } ?: firstRunText(byline)
+    }
+
+    private fun bestThumbnailUrl(thumbs: JSONArray?): String? {
+        if (thumbs == null ||  thumbs.length() == 0) return null
+        var bestUrl: String? = null
+        var maxWidth = -1
+        for (i in 0 until thumbs.length()){
+            val t = thumbs.optJSONObject(i) ?: continue
+            val w = t.optInt("width", 0)
+            val u = t.optString("url")
+            if (u.isNotBlank() && w >= maxWidth){
+                maxWidth = w
+                bestUrl = u
+            }
+        }
+        return bestUrl
+    }
+
+    private fun parseDurationSec(raw: String?): Long {
+        if (raw.isNullOrBlank()) return 0L
+        val parts = raw.split(":").mapNotNull { it.trim().toLongOrNull() }
+        if (parts.isEmpty()) return 0L
+        return parts.fold(0L) {acc, value -> acc * 60L + value}
+    }
+
     /** Descargador mínimo que pide el extractor. */
     private object Http : Downloader() {
         override fun execute(request: Request): Response {
@@ -182,7 +321,7 @@ object YtMusic {
             try {
                 c.connectTimeout = 15000; c.readTimeout = 15000
                 c.requestMethod = request.httpMethod()
-                c.setRequestProperty("User-Agent", USER_AGENT)
+                c.setRequestProperty("User-Agent", USER_AGENT_STRING)
                 request.headers().forEach { (k, values) ->
                     c.setRequestProperty(k, values.joinToString(", "))
                 }
@@ -195,6 +334,6 @@ object YtMusic {
             } finally { c.disconnect() }
         }
 
-        private const val USER_AGENT = "Mozilla/5.0 (Windows NT 10.0; rv:128.0) Gecko/20100101 Firefox/128.0"
+        internal const val USER_AGENT_STRING = "Mozilla/5.0 (Windows NT 10.0; rv:128.0) Gecko/20100101 Firefox/128.0"
     }
 }
