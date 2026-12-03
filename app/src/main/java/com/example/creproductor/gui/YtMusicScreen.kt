@@ -75,7 +75,9 @@ import com.example.creproductor.data.isYoutube
 fun YtMusicScreen(
     viewModel: MusicViewModel = viewModel(),
     onPlay: (YtTrack) -> Unit,
-    onPlayQueue: (tracks: List<YtTrack>, startIndex: Int) -> Unit = {list, index -> list.getOrNull(index)?.let(onPlay)}
+    onPlayQueue: (tracks: List<YtTrack>, startIndex: Int) -> Unit = {list, index -> list.getOrNull(index)?.let(onPlay)},
+    externalItem: YtItem? = null,
+    onExternalItemConsumed: () -> Unit = {}
 ) {
     val ytPlaylists by viewModel.ytPlaylists.collectAsState()
     val currentSong by viewModel.currentSong.collectAsState()
@@ -95,6 +97,7 @@ fun YtMusicScreen(
     var selectedPlaylistIdForDetail by remember { mutableStateOf<String?>(null) }
     var selectedTrackForMenu by remember { mutableStateOf<YtTrack?>(null) }
     var showCreatePlaylistDialog by remember { mutableStateOf(false) }
+    var searching by remember { mutableStateOf(false) }
 
     // Búsquedas recientes reales y guardadas (una por línea).
     val historyPrefs = remember { context.getSharedPreferences("dezznuts_prefs", android.content.Context.MODE_PRIVATE) }
@@ -105,6 +108,14 @@ fun YtMusicScreen(
     fun addToHistory(q: String) {
         val clean = q.trim()
         if (clean.isNotEmpty()) searchHistory = (listOf(clean) + searchHistory.filter { it != clean }).take(10)
+    }
+    LaunchedEffect(externalItem) {
+        if (externalItem != null){
+            searching = false
+            selectedPlaylistIdForDetail = null
+            selectedItemForDetail = externalItem
+            onExternalItemConsumed()
+        }
     }
 
     // Al reproducir se suelta el buscador: si el campo conserva el foco, Android vuelve a sacar el teclado al
@@ -140,17 +151,21 @@ fun YtMusicScreen(
     LaunchedEffect(loggedIn) { YtLogin.warm = !loggedIn && preload }
     DisposableEffect(Unit) { onDispose { YtLogin.warm = false } }
 
-    var searching by remember { mutableStateOf(false) }
 
     val activeItem = selectedItemForDetail
     val activePlaylist = ytPlaylists.find { it.id == selectedPlaylistIdForDetail }
 
     if (activeItem != null) {
         BackHandler { selectedItemForDetail = null }
-        val isArtist = activeItem.browseId?.startsWith("UC") == true ||
-                activeItem.browseId?.startsWith("FEmusic_artist") == true ||
-                activeItem.subtitle.contains("Artista", ignoreCase = true) ||
-                activeItem.subtitle.contains("Artist", ignoreCase = true)
+
+        val isAlbum = activeItem.browseId?.startsWith("MPREb") == true ||
+                activeItem.browseId?.startsWith("FEmusic_album") == true
+        val isArtist = !isAlbum && (
+                activeItem.browseId?.startsWith("UC") == true ||
+                        activeItem.browseId?.startsWith("FEmusic_artist") == true ||
+                        activeItem.subtitle.contains("Artista", ignoreCase = true) ||
+                        activeItem.subtitle.contains("Artist", ignoreCase = true)
+                )
 
         if (isArtist) {
             YtArtistScreen(
@@ -336,7 +351,16 @@ fun YtMusicScreen(
                     subtitle = com.example.creproductor.i18n.I18n.tr(context, "Artista"),
                     thumbnail = track.thumbnail,
                     track = null,
-                    browseId = "FEmusic_artist"
+                    browseId = track.artistBrowseId ?: "FEmusic_artist"
+                )
+            },
+            onGoToAlbum = { t ->
+                selectedItemForDetail = YtItem(
+                    title = t.album?.takeIf { it.isNotBlank() } ?: t.title,
+                    subtitle = listOfNotNull(t.artist.takeIf { it.isNotBlank() }, t.title).joinToString (" • "),
+                    thumbnail = t.thumbnail,
+                    track = t,
+                    browseId = t.albumBrowseId ?: "FEmusic_album"
                 )
             },
             onAddToPlaylist = {

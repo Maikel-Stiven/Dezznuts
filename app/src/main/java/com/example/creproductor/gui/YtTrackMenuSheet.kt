@@ -131,14 +131,15 @@ fun YtTrackMenuSheet(
                 }
             }
 
-            if (track.artist.isNotBlank()) {
+            val validArtist = track.artist.trim()
+            if (validArtist.isNotEmpty() && !validArtist.equals("Artista desconcido", ignoreCase = true)){
                 ListItem(
-                    headlineContent = { Text(tr("Ir al artista")) },
-                    leadingContent = { Icon(Icons.Default.Person, contentDescription = null) },
+                    headlineContent = {Text(tr("Ir al artista"))},
+                    leadingContent = {Icon(Icons.Default.Person, contentDescription = null)},
                     colors = ListItemDefaults.colors(containerColor = Color.Transparent),
-                    modifier = Modifier.clickable {
+                    modifier = Modifier.clickable{
                         onDismiss()
-                        onGoToArtist(track.artist)
+                        onGoToArtist(validArtist)
                     }
                 )
             }

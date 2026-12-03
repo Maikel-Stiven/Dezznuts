@@ -493,7 +493,25 @@ class MainActivity : ComponentActivity() {
                                 onGoToArtist = {artistName ->
                                     ytSongForMenu = null
                                     isPlayerFullScreenVisible = false
-                                    viewModel.requestNav(NavRequest.Artist(artistName))
+                                    viewModel.requestNav(
+                                        NavRequest.YtArtist(
+                                            artistName = artistName,
+                                            thumbnail = song.albumArtUri?.toString()
+                                        )
+                                    )
+                                },
+                                onGoToAlbum = { track ->
+                                    ytSongForMenu = null
+                                    isPlayerFullScreenVisible = false
+                                    viewModel.requestNav(
+                                        NavRequest.YtAlbum(
+                                            albumTitle = song.album.takeUnless { it.equals("YouTube Music", ignoreCase = true) }.orEmpty(),
+                                            artistName = song.artist,
+                                            trackTitle = song.title,
+                                            browseId = track.albumBrowseId,
+                                            thumbnail = song.albumArtUri?.toString()
+                                        )
+                                    )
                                 },
                                 onAddToPlaylist ={
                                     ytTrackToAddToPlaylist = ytTrack

@@ -127,6 +127,7 @@ fun MainScreen(
 
     var playlistToEdit by remember { mutableStateOf<Playlist?>(null) }
     var playlistForAddSongs by remember { mutableStateOf<Playlist?>(null) }
+    var pendingYtItem by remember { mutableStateOf<com.example.creproductor.data.YtItem?>(null) }
 
     fun albumSongs(name: String) = songs.filter { it.album == name }.sortedWith(
         compareBy<Song> { if (it.trackNumber > 0) it.trackNumber else Int.MAX_VALUE }.thenBy { it.title }
@@ -139,6 +140,39 @@ fun MainScreen(
         when (request) {
             is NavRequest.Album -> open(Detail.Album(request.name, albumSongs(request.name)))
             is NavRequest.Artist -> open(Detail.Artist(request.name, songs.filter { it.artist == request.name }))
+            is NavRequest.YtAlbum -> {
+                stack.clear()
+                if (section != AppSection.HOME) onSectionChange(AppSection.HOME)
+                pendingYtItem = com.example.creproductor.data.YtItem(
+                    title = request.albumTitle.ifBlank { request.trackTitle },
+                    subtitle = listOfNotNull(
+                        request.artistName.takeIf { it.isNotBlank() },
+                        request.trackTitle.takeIf { it.isNotBlank() }
+                    ).joinToString ( " • " ),
+                    thumbnail = request.thumbnail,
+                    track = null,
+                    browseId = request.browseId ?: "FEmusic_album"
+                )
+                val ytPage = AppTab.entries.indexOf(AppTab.YT)
+                if (ytPage >= 0 && pagerState.currentPage != ytPage){
+                    pagerState.scrollToPage(ytPage)
+                }
+            }
+            is NavRequest.YtArtist ->{
+                stack.clear()
+                if (section != AppSection.HOME) onSectionChange(AppSection.HOME)
+                pendingYtItem = com.example.creproductor.data.YtItem(
+                    title = request.artistName,
+                    subtitle = com.example.creproductor.i18n.I18n.tr(viewModel.getApplication(), "Artista"),
+                    thumbnail = request.thumbnail,
+                    track = null,
+                    browseId = request.browseId ?: "FEmusic_artist"
+                )
+                val ytPage = AppTab.entries.indexOf(AppTab.YT)
+                if (ytPage >= 0 && pagerState.currentPage != ytPage){
+                    pagerState.scrollToPage(ytPage)
+                }
+            }
         }
         viewModel.clearNav()
     }
@@ -435,7 +469,9 @@ fun MainScreen(
                              )
                              AppTab.YT -> YtMusicScreen(
                                  onPlay = { viewModel.playYt(it) },
-                                 onPlayQueue = {tracks, index -> viewModel.playYtQueue(tracks, index)}
+                                 onPlayQueue = {tracks, index -> viewModel.playYtQueue(tracks, index)},
+                                 externalItem = pendingYtItem,
+                                 onExternalItemConsumed = {pendingYtItem = null}
                              )
                              AppTab.FOLDERS -> FoldersListScreen(
                                  songs = songs,

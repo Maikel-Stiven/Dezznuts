@@ -86,6 +86,18 @@ import java.io.File
 sealed interface NavRequest {
     data class Album(val name: String) : NavRequest
     data class Artist(val name: String) : NavRequest
+    data class YtAlbum(
+        val albumTitle: String,
+        val artistName: String,
+        val trackTitle: String = "",
+        val browseId: String? = null,
+        val thumbnail: String? = null
+    ) : NavRequest
+    data class YtArtist(
+        val artistName: String,
+        val browseId: String? = null,
+        val thumbnail: String? = null
+    ) : NavRequest
 }
 
 sealed interface UiState {
@@ -1137,7 +1149,7 @@ class MusicViewModel (application: Application) : AndroidViewModel(application) 
         id = -(1L shl 62) - (track.url.hashCode().toLong() and 0xFFFFFFFFL),
         title = com.example.creproductor.data.YtMusic.cleanTitle(track.title, track.artist),
         artist = com.example.creproductor.data.YtMusic.cleanArtist(track.artist),
-        album = meta?.album?.takeIf { it.isNotBlank() } ?: "YouTube Music",
+        album = meta?.album?.takeIf { it.isNotBlank() } ?: track.album?.takeIf { it.isNotBlank() } ?: "YouTube Music",
         duration = track.durationSec * 1000,
         contentUri = Uri.parse(track.url),
         // La miniatura de YouTube es un fotograma de video (16:9, con bordes): la portada oficial es cuadrada y limpia.

@@ -1,6 +1,5 @@
 package com.example.creproductor.gui
 
-import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
@@ -15,41 +14,54 @@ import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.foundation.lazy.LazyRow
+import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.lazy.itemsIndexed
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.ArrowBack
 import androidx.compose.material.icons.filled.MoreVert
-import androidx.compose.material.icons.filled.Person
 import androidx.compose.material.icons.filled.PlayArrow
+import androidx.compose.material.icons.filled.Shuffle
 import androidx.compose.material3.Button
 import androidx.compose.material3.CircularProgressIndicator
+import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.ListItem
 import androidx.compose.material3.ListItemDefaults
 import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.OutlinedButton
+import androidx.compose.material3.Scaffold
 import androidx.compose.material3.Text
+import androidx.compose.material3.TextButton
+import androidx.compose.material3.TopAppBar
+import androidx.compose.material3.TopAppBarDefaults
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.produceState
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.layout.ContentScale
-import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import coil.compose.AsyncImage
-import com.example.creproductor.data.YtHome
+import com.example.creproductor.data.YtArtistDetail
 import com.example.creproductor.data.YtItem
+import com.example.creproductor.data.YtMusic
 import com.example.creproductor.data.YtTrack
 import com.example.creproductor.i18n.tr
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
 
+@OptIn(ExperimentalMaterial3Api::class)
 @Composable
 fun YtArtistScreen(
     item: YtItem,
@@ -58,160 +70,290 @@ fun YtArtistScreen(
     onOpenItem: (YtItem) -> Unit,
     onTrackOptionsClick: (YtTrack) -> Unit
 ) {
-    val context = LocalContext.current
-    val tracksState by produceState<Result<List<YtTrack>>?>(initialValue = null, key1 = item) {
+    val state by produceState<Result<YtArtistDetail>?>(null, item.title, item.browseId) {
+        value = null
         value = withContext(Dispatchers.IO) {
-            runCatching { YtHome.tracksOf(context, item) }
+            runCatching {
+                YtMusic.fetchArtistDetail(
+                    artistName = item.title,
+                    browseId = item.browseId,
+                    fallbackThumb = item.thumbnail
+                )
+            }
         }
     }
 
-    val topTracks = tracksState?.getOrNull().orEmpty()
+    var expandTopSongs by remember { mutableStateOf(false) }
+    var expandAlbums by remember { mutableStateOf(false) }
+    var expandSingles by remember { mutableStateOf(false) }
 
-    Column(
-        modifier = Modifier
-            .fillMaxSize()
-            .background(MaterialTheme.colorScheme.background)
-    ) {
-        Row(
-            modifier = Modifier
-                .fillMaxWidth()
-                .padding(horizontal = 8.dp, vertical = 4.dp),
-            verticalAlignment = Alignment.CenterVertically
-        ) {
-            IconButton(onClick = onBackClick) {
-                Icon(
-                    imageVector = Icons.AutoMirrored.Filled.ArrowBack,
-                    contentDescription = tr("Volver"),
-                    tint = MaterialTheme.colorScheme.onBackground
-                )
-            }
-            Text(
-                text = item.title,
-                style = MaterialTheme.typography.titleMedium,
-                color = MaterialTheme.colorScheme.onBackground,
-                maxLines = 1,
-                overflow = TextOverflow.Ellipsis
+    Scaffold(
+        topBar = {
+            TopAppBar(
+                title = {},
+                navigationIcon = {
+                    IconButton(onClick = onBackClick) {
+                        Icon(Icons.AutoMirrored.Filled.ArrowBack, contentDescription = tr("Volver"))
+                    }
+                },
+                colors = TopAppBarDefaults.topAppBarColors(containerColor = MaterialTheme.colorScheme.background)
             )
         }
-
-        if (tracksState == null) {
-            Box(
-                modifier = Modifier.fillMaxSize(),
-                contentAlignment = Alignment.Center
-            ) {
-                CircularProgressIndicator()
+    ) { innerPadding ->
+        when {
+            state == null -> {
+                Box(Modifier.fillMaxSize().padding(innerPadding), contentAlignment = Alignment.Center) {
+                    CircularProgressIndicator()
+                }
             }
-        } else if (topTracks.isEmpty()) {
-            Text(
-                if (tracksState?.isFailure == true) tr("Sin conexión con YouTube Music. Revisa tu internet") else tr("No se pudieron cargar"),
-                color = MaterialTheme.colorScheme.onSurfaceVariant,
-                modifier = Modifier.padding(24.dp)
-            )
-        } else {
-            LazyColumn(
-                modifier = Modifier.fillMaxSize(),
-                contentPadding = PaddingValues(bottom = 24.dp)
-            ) {
-                item {
-                    Column(
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .padding(horizontal = 20.dp, vertical = 16.dp),
-                        horizontalAlignment = Alignment.CenterHorizontally
-                    ) {
-                        Box(
+            state?.isFailure == true -> {
+                Box(Modifier.fillMaxSize().padding(innerPadding).padding(24.dp), contentAlignment = Alignment.Center) {
+                    Text(
+                        text = tr("No se pudo cargar la información del artista"),
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        textAlign = TextAlign.Center
+                    )
+                }
+            }
+            else -> {
+                val detail = state!!.getOrThrow()
+                LazyColumn(
+                    modifier = Modifier
+                        .fillMaxSize()
+                        .padding(innerPadding),
+                    contentPadding = PaddingValues(bottom = 32.dp)
+                ) {
+                    item {
+                        Column(
                             modifier = Modifier
-                                .size(140.dp)
-                                .clip(CircleShape)
-                                .background(MaterialTheme.colorScheme.surfaceVariant),
-                            contentAlignment = Alignment.Center
+                                .fillMaxWidth()
+                                .padding(horizontal = 16.dp, vertical = 8.dp),
+                            horizontalAlignment = Alignment.CenterHorizontally
                         ) {
-                            if (item.thumbnail != null) {
-                                AsyncImage(
-                                    model = item.thumbnail,
-                                    contentDescription = item.title,
-                                    modifier = Modifier.fillMaxSize(),
-                                    contentScale = ContentScale.Crop
-                                )
-                            } else {
-                                Icon(
-                                    imageVector = Icons.Default.Person,
-                                    contentDescription = null,
-                                    tint = MaterialTheme.colorScheme.onSurfaceVariant,
-                                    modifier = Modifier.size(70.dp)
+                            AsyncImage(
+                                model = detail.thumbnail ?: item.thumbnail,
+                                contentDescription = null,
+                                contentScale = ContentScale.Crop,
+                                modifier = Modifier
+                                    .size(140.dp)
+                                    .clip(CircleShape)
+                            )
+                            Spacer(Modifier.height(12.dp))
+                            Text(
+                                text = detail.name,
+                                style = MaterialTheme.typography.headlineSmall,
+                                fontWeight = FontWeight.Bold,
+                                textAlign = TextAlign.Center
+                            )
+                            detail.subscribers?.takeIf { it.isNotBlank() }?.let { subs ->
+                                Spacer(Modifier.height(4.dp))
+                                Text(
+                                    text = subs,
+                                    style = MaterialTheme.typography.bodyMedium,
+                                    color = MaterialTheme.colorScheme.onSurfaceVariant
                                 )
                             }
+
+                            if (detail.topSongs.isNotEmpty()) {
+                                Spacer(Modifier.height(16.dp))
+                                Row(
+                                    modifier = Modifier.fillMaxWidth(),
+                                    horizontalArrangement = Arrangement.spacedBy(12.dp)
+                                ) {
+                                    Button(
+                                        onClick = { onPlayQueue(detail.topSongs, 0) },
+                                        modifier = Modifier.weight(1f)
+                                    ) {
+                                        Icon(Icons.Default.PlayArrow, contentDescription = null)
+                                        Spacer(Modifier.width(6.dp))
+                                        Text(tr("Reproducir"))
+                                    }
+                                    OutlinedButton(
+                                        onClick = { onPlayQueue(detail.topSongs.shuffled(), 0) },
+                                        modifier = Modifier.weight(1f)
+                                    ) {
+                                        Icon(Icons.Default.Shuffle, contentDescription = null)
+                                        Spacer(Modifier.width(6.dp))
+                                        Text(tr("Aleatorio"))
+                                    }
+                                }
+                            }
                         }
+                    }
 
-                        Spacer(modifier = Modifier.height(12.dp))
-
-                        Text(
-                            text = item.title,
-                            style = MaterialTheme.typography.headlineSmall,
-                            fontWeight = FontWeight.Bold,
-                            maxLines = 1,
-                            overflow = TextOverflow.Ellipsis
-                        )
-
-                        if (item.subtitle.isNotBlank()) {
-                            Text(
-                                text = item.subtitle,
-                                style = MaterialTheme.typography.bodyMedium,
-                                color = MaterialTheme.colorScheme.onSurfaceVariant
+                    if (detail.topSongs.isNotEmpty()) {
+                        val visibleSongs = if (expandTopSongs) detail.topSongs else detail.topSongs.take(5)
+                        item {
+                            Row(
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .padding(start = 16.dp, end = 16.dp, top = 16.dp, bottom = 4.dp),
+                                verticalAlignment = Alignment.CenterVertically
+                            ) {
+                                Text(
+                                    text = tr("Canciones más escuchadas"),
+                                    style = MaterialTheme.typography.titleMedium,
+                                    fontWeight = FontWeight.Bold,
+                                    modifier = Modifier.weight(1f)
+                                )
+                                if (detail.topSongs.size > 5) {
+                                    TextButton(onClick = { expandTopSongs = !expandTopSongs }) {
+                                        Text(tr(if (expandTopSongs) "Mostrar menos" else "Mostrar todo"))
+                                    }
+                                }
+                            }
+                        }
+                        itemsIndexed(visibleSongs, key = { idx, t -> "top_${idx}_${t.url}" }) { index, track ->
+                            ListItem(
+                                headlineContent = {
+                                    Text(track.title, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                                },
+                                supportingContent = {
+                                    val sub = listOfNotNull(
+                                        track.artist.takeIf { it.isNotBlank() },
+                                        track.album?.takeIf { it.isNotBlank() }
+                                    ).joinToString(" • ")
+                                    Text(sub, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                                },
+                                leadingContent = {
+                                    AsyncImage(
+                                        model = track.thumbnail,
+                                        contentDescription = null,
+                                        contentScale = ContentScale.Crop,
+                                        modifier = Modifier
+                                            .size(48.dp)
+                                            .clip(MaterialTheme.shapes.small)
+                                    )
+                                },
+                                trailingContent = {
+                                    IconButton(onClick = { onTrackOptionsClick(track) }) {
+                                        Icon(
+                                            Icons.Default.MoreVert,
+                                            contentDescription = null,
+                                            tint = MaterialTheme.colorScheme.onSurfaceVariant
+                                        )
+                                    }
+                                },
+                                colors = ListItemDefaults.colors(containerColor = Color.Transparent),
+                                modifier = Modifier.clickable { onPlayQueue(detail.topSongs, index) }
                             )
                         }
+                    }
 
-                        Spacer(modifier = Modifier.height(16.dp))
+                    if (detail.albums.isNotEmpty()) {
+                        item {
+                            ReleaseShelfSection(
+                                title = tr("Álbumes"),
+                                releases = detail.albums,
+                                expanded = expandAlbums,
+                                onToggleExpand = { expandAlbums = !expandAlbums },
+                                onOpenItem = onOpenItem
+                            )
+                        }
+                    }
 
-                        Button(
-                            onClick = { if (topTracks.isNotEmpty()) onPlayQueue(topTracks, 0) },
-                            modifier = Modifier.fillMaxWidth(0.6f),
-                            enabled = topTracks.isNotEmpty(),
-                            shape = MaterialTheme.shapes.small
-                        ) {
-                            Icon(Icons.Default.PlayArrow, contentDescription = null, modifier = Modifier.size(20.dp))
-                            Spacer(modifier = Modifier.width(8.dp))
-                            Text(tr("Reproducir mix"))
+                    if (detail.singlesAndEps.isNotEmpty()) {
+                        item {
+                            ReleaseShelfSection(
+                                title = tr("Singles y EPs"),
+                                releases = detail.singlesAndEps,
+                                expanded = expandSingles,
+                                onToggleExpand = { expandSingles = !expandSingles },
+                                onOpenItem = onOpenItem
+                            )
                         }
                     }
                 }
+            }
+        }
+    }
+}
 
-                if (topTracks.isNotEmpty()) {
-                    item {
+@Composable
+private fun ReleaseShelfSection(
+    title: String,
+    releases: List<YtItem>,
+    expanded: Boolean,
+    onToggleExpand: () -> Unit,
+    onOpenItem: (YtItem) -> Unit
+) {
+    Column(modifier = Modifier.fillMaxWidth().padding(top = 16.dp)) {
+        Row(
+            modifier = Modifier
+                .fillMaxWidth()
+                .padding(horizontal = 16.dp),
+            verticalAlignment = Alignment.CenterVertically
+        ) {
+            Text(
+                text = title,
+                style = MaterialTheme.typography.titleMedium,
+                fontWeight = FontWeight.Bold,
+                modifier = Modifier.weight(1f)
+            )
+            if (releases.size > 3) {
+                TextButton(onClick = onToggleExpand) {
+                    Text(tr(if (expanded) "Mostrar menos" else "Mostrar todo"))
+                }
+            }
+        }
+
+        if (expanded) {
+            Column(modifier = Modifier.fillMaxWidth()) {
+                releases.forEach { release ->
+                    ListItem(
+                        headlineContent = { Text(release.title, maxLines = 1, overflow = TextOverflow.Ellipsis) },
+                        supportingContent = { Text(release.subtitle, maxLines = 1, overflow = TextOverflow.Ellipsis) },
+                        leadingContent = {
+                            AsyncImage(
+                                model = release.thumbnail,
+                                contentDescription = null,
+                                contentScale = ContentScale.Crop,
+                                modifier = Modifier
+                                    .size(52.dp)
+                                    .clip(MaterialTheme.shapes.small)
+                            )
+                        },
+                        colors = ListItemDefaults.colors(containerColor = Color.Transparent),
+                        modifier = Modifier.clickable { onOpenItem(release) }
+                    )
+                }
+            }
+        } else {
+            LazyRow(
+                contentPadding = PaddingValues(horizontal = 16.dp),
+                horizontalArrangement = Arrangement.spacedBy(12.dp)
+            ) {
+                items(releases, key = { "${title}_${it.browseId}_${it.title}" }) { release ->
+                    Column(
+                        modifier = Modifier
+                            .width(136.dp)
+                            .clickable { onOpenItem(release) }
+                    ) {
+                        AsyncImage(
+                            model = release.thumbnail,
+                            contentDescription = null,
+                            contentScale = ContentScale.Crop,
+                            modifier = Modifier
+                                .size(136.dp)
+                                .clip(MaterialTheme.shapes.medium)
+                        )
+                        Spacer(Modifier.height(6.dp))
                         Text(
-                            text = tr("Canciones más escuchadas"),
-                            style = MaterialTheme.typography.titleMedium,
-                            fontWeight = FontWeight.Bold,
-                            modifier = Modifier.padding(horizontal = 16.dp, vertical = 8.dp)
+                            text = release.title,
+                            style = MaterialTheme.typography.bodyMedium,
+                            fontWeight = FontWeight.Medium,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis
                         )
-                    }
-
-                    itemsIndexed(topTracks, key = { index, track -> "yt_artist_top_${track.url}_$index" }) { index, track ->
-                        ListItem(
-                            headlineContent = { Text(track.title, maxLines = 1, overflow = TextOverflow.Ellipsis) },
-                            supportingContent = { Text(track.artist.ifBlank { item.title }, maxLines = 1, overflow = TextOverflow.Ellipsis) },
-                            leadingContent = {
-                                AsyncImage(
-                                    model = track.thumbnail,
-                                    contentDescription = null,
-                                    contentScale = ContentScale.Crop,
-                                    modifier = Modifier
-                                        .size(44.dp)
-                                        .clip(MaterialTheme.shapes.small)
-                                )
-                            },
-                            trailingContent = {
-                                IconButton(onClick = { onTrackOptionsClick(track) }) {
-                                    Icon(
-                                        imageVector = Icons.Default.MoreVert,
-                                        contentDescription = null,
-                                        tint = MaterialTheme.colorScheme.onSurfaceVariant
-                                    )
-                                }
-                            },
-                            colors = ListItemDefaults.colors(containerColor = Color.Transparent),
-                            modifier = Modifier.clickable { onPlayQueue(topTracks, index) }
-                        )
+                        if (release.subtitle.isNotBlank()) {
+                            Text(
+                                text = release.subtitle,
+                                style = MaterialTheme.typography.bodySmall,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis
+                            )
+                        }
                     }
                 }
             }
