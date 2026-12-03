@@ -61,6 +61,10 @@ import androidx.compose.material.icons.filled.SkipPrevious
 import androidx.compose.material.icons.filled.Stop
 import androidx.compose.material.icons.outlined.FavoriteBorder
 import androidx.compose.material.icons.outlined.RemoveCircleOutline
+import androidx.compose.material.icons.outlined.NotInterested
+import androidx.compose.material.icons.outlined.PersonOff
+import androidx.compose.material3.DropdownMenu
+import androidx.compose.material3.DropdownMenuItem
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.FilledIconButton
 import androidx.compose.material3.Icon
@@ -107,6 +111,7 @@ import kotlin.math.absoluteValue
 import kotlinx.coroutines.Dispatchers
 import androidx.compose.material.icons.filled.MotionPhotosOn
 import androidx.compose.material.icons.outlined.MotionPhotosOff
+import org.schabi.newpipe.extractor.timeago.patterns.el
 
 /**
  * Reproductor a pantalla completa, superpuesto sobre el resto de la app.
@@ -143,6 +148,7 @@ fun FullScreenPlayer(
     onToggleFavorite: (Song) -> Unit,
     onMoveQueueItem: (fromIndex: Int, toIndex: Int) -> Unit = { _, _ -> },
     onRemoveQueue: (Song) -> Unit,
+    onOpenYtTrackMenu: (Song) -> Unit = {},
     onSaveQueue: (name: String) -> Unit = {},
     onOpenQueueClick: () -> Unit = {}
 ) {
@@ -288,10 +294,13 @@ fun FullScreenPlayer(
                         modifier = Modifier.basicMarquee()
                     )
                 }
-                IconButton(onClick = { showTrackInfo = true }) {
+                IconButton(onClick = {
+                    if (song.isYoutube) onOpenYtTrackMenu(song)
+                    else showTrackInfo = true
+                }) {
                     Icon(
                         imageVector = Icons.Default.MoreVert,
-                        contentDescription = tr("Información técnica")
+                        contentDescription = tr( if (song.isYoutube) "Opciones" else "Información técnica")
                     )
                 }
             }
@@ -796,7 +805,10 @@ fun FullScreenPlayer(
                             }
 
                             IconButton(
-                                onClick = { onEditSong(queueSong) },
+                                onClick = {
+                                    if (queueSong.isYoutube) onOpenYtTrackMenu(queueSong)
+                                    else onEditSong(queueSong)
+                                },
                                 modifier = Modifier.size(32.dp)
                             ) {
                                 Icon(

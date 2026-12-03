@@ -30,20 +30,22 @@ object YtHome {
      * (de memoria o del disco): mejor algo viejo que una pantalla vacía. Bloquea: llamar fuera del hilo principal.
      */
     fun load(context: Context, params: String? = null, force: Boolean = false): YtHomeFeed {
+        YtMusic.isEnabled(context)
         val cookie = YtLibrary.cookie(context)?.takeIf { YtLibrary.sapisid(it) != null }
         val key = "${cookie != null}|${java.util.Locale.getDefault().language}|${params.orEmpty()}"
         val stale = synchronized(cache) { cache[key] }
-        if (!force) stale?.let { (at, feed) -> if (System.currentTimeMillis() - at < TTL_MS) return feed }
+        if (!force) stale?.let { (at, feed) -> if (System.currentTimeMillis() - at < TTL_MS) return filterFeed(feed) }
         val disk = java.io.File(context.cacheDir, "yt_home/${key.hashCode()}.json")
         val feed = try {
             val json = YtLibrary.browse("FEmusic_home", cookie, params)
             parse(json).also { if (it.shelves.isNotEmpty()) runCatching { disk.parentFile?.mkdirs(); disk.writeText(json) } }
         } catch (e: IOException) {
-            return stale?.second ?: runCatching { parse(disk.readText()) }.getOrNull()?.takeIf { it.shelves.isNotEmpty() } ?: throw e
+            val fallback = stale?.second ?: runCatching { parse(disk.readText()) }.getOrNull()?.takeIf { it.shelves.isNotEmpty() } ?: throw e
+            return filterFeed(fallback)
         }
-        if (feed.shelves.isEmpty()) return stale?.second ?: throw IOException("Inicio vacío")
+        if (feed.shelves.isEmpty()) return filterFeed(stale?.second ?: throw IOException("Inicio vacío"))
         synchronized(cache) { cache[key] = System.currentTimeMillis() to feed }
-        return feed
+        return filterFeed(feed)
     }
 
     private val tracksCache = object : LinkedHashMap<String, Pair<Long, List<YtTrack>>>(16, 0.75f, true) {
@@ -53,17 +55,21 @@ object YtHome {
     /** Canciones de un álbum o lista del inicio. El artista que falte en cada fila se toma del subtítulo de la tarjeta.
      *  Se guardan 10 min: la hoja y la pantalla del álbum piden lo mismo y volver a abrirlo no repite la petición. */
     fun tracksOf(context: Context, item: YtItem): List<YtTrack> {
+        YtMusic.isEnabled(context)
         val id = item.browseId ?: return emptyList()
         // "Ir al artista" desde una canción suelta no trae el id del canal: sus canciones salen de la búsqueda.
-        if (id == ARTIST_BY_NAME) return YtMusic.search(item.title).filter { YtMusic.cleanArtist(it.artist).contains(item.title, true) }
+        if (id == ARTIST_BY_NAME) return YtMusic.search(item.title)
+            .filter { YtMusic.cleanArtist(it.artist).contains(item.title, true) }
+            .filterNot { YtMusic.isBlocked(it.url, it.artist) }
         synchronized(tracksCache) { tracksCache[id] }?.let { (at, list) ->
-            if (System.currentTimeMillis() - at < TTL_MS) return list
+            if (System.currentTimeMillis() - at < TTL_MS) return list.filterNot { YtMusic.isBlocked(it.url, it.artist) }
         }
         val cookie = YtLibrary.cookie(context)?.takeIf { YtLibrary.sapisid(it) != null }
         val artist = artistOf(item.subtitle)
         return YtLibrary.parse(YtLibrary.browse(id, cookie)).map {
             it.copy(artist = it.artist.ifBlank { artist }, thumbnail = it.thumbnail ?: item.thumbnail)
         }.also { if (it.isNotEmpty()) synchronized(tracksCache) { tracksCache[id] = System.currentTimeMillis() to it } }
+            .filterNot { YtMusic.isBlocked(it.url, it.artist) }
     }
 
     internal fun parse(json: String): YtHomeFeed {
@@ -120,4 +126,26 @@ object YtHome {
         subtitle.split("•", "·").map { it.trim() }.firstOrNull { it.isNotBlank() && it.lowercase() !in KIND }.orEmpty()
 
     private fun JSONArray?.objects(): List<JSONObject> = if (this == null) emptyList() else (0 until length()).mapNotNull { optJSONObject(it) }
+
+    private fun filterFeed(feed: YtHomeFeed): YtHomeFeed{
+        val filteredShelves = feed.shelves.mapNotNull { shelf ->
+            val visibleItems = shelf.items.filterNot (::isItemBlocked)
+            if (visibleItems.isEmpty()) null else shelf.copy(items = visibleItems)
+        }
+        return feed.copy(shelves = filteredShelves)
+    }
+
+    private fun isItemBlocked(item: YtItem): Boolean{
+        item.track?.let { t ->
+            return YtMusic.isBlocked(t.url, t.artist)
+        }
+        val candidateArtist = if (
+            item.browseId?.startsWith("UC") == true ||
+            item.browseId?.startsWith("FEmusic_artist") == true
+        ) item.title else artistOf(item.subtitle)
+        if (candidateArtist.isBlank() || candidateArtist.equals("YouTube Music", ignoreCase = true)) return false
+        return YtMusic.isBlocked("", candidateArtist)
+    }
+
+
 }

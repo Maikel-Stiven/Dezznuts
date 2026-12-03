@@ -1,6 +1,5 @@
 package com.example.creproductor.gui
 
-import com.example.creproductor.i18n.tr
 
 import android.app.Application
 import android.content.ComponentName
@@ -42,6 +41,10 @@ import com.example.creproductor.data.ScanSettings
 import com.example.creproductor.data.Song
 import com.example.creproductor.data.SongCoverCache
 import com.example.creproductor.data.trackPlaybackPosition
+import com.example.creproductor.data.YtTrack
+import com.example.creproductor.gui.YtAddToPlaylistDialog
+import com.example.creproductor.gui.YtCreatePlaylistDialog
+import com.example.creproductor.gui.YtTrackMenuSheet
 import com.example.creproductor.service.MusicService
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.ExperimentalCoroutinesApi
@@ -51,7 +54,6 @@ import kotlinx.coroutines.async
 import com.example.creproductor.data.isYoutube
 import com.example.creproductor.data.withoutBrokenTwins
 import kotlinx.coroutines.delay
-import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.SharingStarted
 import kotlinx.coroutines.flow.StateFlow
@@ -1357,6 +1359,61 @@ class MusicViewModel (application: Application) : AndroidViewModel(application) 
             controller.addMediaItems(newSongs.map(::ytItem))
             android.util.Log.i("DezzYt", "Cola cargada en lote: +${newSongs.size} canciones")
             _currentSong.value?.let { ytWarmNext(it) }
+        }
+    }
+
+
+    fun markYtNotInterested(song: Song, blockArtist: Boolean = false){
+        if (!song.isYoutube) return
+        val app = getApplication<Application>()
+        com.example.creproductor.data.YtMusic.blockTrack(app, song.contentUri.toString())
+        if (blockArtist) {
+            com.example.creproductor.data.YtMusic.blockArtist(app, song.artist)
+        }
+        pruneBlockedFromQueue(extraSongId = song.id)
+        toast(
+            if (blockArtist) "Artista ocultado de las recomendaciones"
+            else "Canción ocultada de las recomendaciones"
+        )
+    }
+
+
+    fun markYtTrackNotInterested(track: com.example.creproductor.data.YtTrack, blockArtist: Boolean = false){
+        val app = getApplication<Application>()
+        com.example.creproductor.data.YtMusic.blockTrack(app, track.url)
+        if (blockArtist){
+            com.example.creproductor.data.YtMusic.blockArtist(app, track.artist)
+        }
+        pruneBlockedFromQueue()
+        toast(
+            if (blockArtist) "Artista ocultado de las recomendaciones"
+            else "Canción oculta de las recomendaciones"
+        )
+    }
+
+    private fun pruneBlockedFromQueue(extraSongId: Long? = null){
+        val removeIds = _currentQueue.value.filter { item ->
+            item.isYoutube && (
+                    item.id == extraSongId ||
+                            com.example.creproductor.data.YtMusic.isBlocked(item.contentUri.toString(), item.artist)
+                    )
+        }.mapTo(HashSet()) { it.id }
+
+        if (removeIds.isEmpty()) return
+
+        val remaining = _currentQueue.value.filterNot { it.id in removeIds }
+        _currentQueue.value = remaining
+        mediaController?.let { controller ->
+            for (i in controller.mediaItemCount - 1 downTo 0) {
+                val id = controller.getMediaItemAt(i).mediaId.toLongOrNull()
+                if (id != null && id in removeIds) {
+                    controller.removeMediaItem(i)
+                }
+            }
+        }
+        if (remaining.isEmpty() || mediaController?.currentMediaItem == null) {
+            _currentSong.value = null
+            _currentPositionMs.value = 0L
         }
     }
 

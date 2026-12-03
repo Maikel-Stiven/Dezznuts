@@ -15,6 +15,8 @@ import androidx.compose.material.icons.filled.DownloadDone
 import androidx.compose.material.icons.filled.Album
 import androidx.compose.material.icons.filled.Person
 import androidx.compose.material.icons.filled.PlayArrow
+import androidx.compose.material.icons.outlined.NotInterested
+import androidx.compose.material.icons.outlined.PersonOff
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
@@ -49,7 +51,8 @@ fun YtTrackMenuSheet(
     onAddToPlaylist: (YtTrack) -> Unit = {},
     downloaded: Boolean = false,
     onDownload: ((YtTrack) -> Unit)? = null,
-    onRemoveDownload: (YtTrack) -> Unit = {}
+    onRemoveDownload: (YtTrack) -> Unit = {},
+    onNotInterested: ((YtTrack, Boolean) -> Unit)? = null
 ) {
     ModalBottomSheet(onDismissRequest = onDismiss) {
         Column(
@@ -100,6 +103,33 @@ fun YtTrackMenuSheet(
                     onPlay(track)
                 }
             )
+
+            if (onNotInterested != null){
+                HorizontalDivider(modifier = Modifier.padding(vertical = 8.dp))
+
+                ListItem(
+                    headlineContent = {Text(tr("No me interesa esta canción"))},
+                    leadingContent = {Icon(Icons.Outlined.NotInterested, contentDescription = null)},
+                    colors = ListItemDefaults.colors(containerColor = Color.Transparent),
+                    modifier = Modifier.clickable{
+                        onDismiss()
+                        onNotInterested(track, false)
+                    }
+                )
+
+                val cleanArtistName = track.artist.trim()
+                if (cleanArtistName.isNotEmpty() && !cleanArtistName.equals("Artista desconocido", ignoreCase = true)){
+                    ListItem(
+                        headlineContent = {Text(tr("No me interesa este artista"))},
+                        leadingContent = {Icon(Icons.Outlined.PersonOff, contentDescription = null)},
+                        colors = ListItemDefaults.colors(containerColor = Color.Transparent),
+                        modifier = Modifier.clickable{
+                            onDismiss()
+                            onNotInterested(track, true)
+                        }
+                    )
+                }
+            }
 
             if (track.artist.isNotBlank()) {
                 ListItem(

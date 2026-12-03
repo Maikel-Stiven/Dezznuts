@@ -1,6 +1,5 @@
 package com.example.creproductor.data
 
-import okhttp3.HttpUrl.Companion.toHttpUrlOrNull
 import java.io.IOException
 import java.net.HttpURLConnection
 import java.net.URL
@@ -34,16 +33,28 @@ data class YtTrack(
 object YtMusic {
     private const val KEY = "yt_music"
 
-    fun isEnabled(context: android.content.Context) =
-        context.getSharedPreferences("dezznuts_prefs", android.content.Context.MODE_PRIVATE).getBoolean(KEY, false)
+    @Volatile private var blockedVideos: Set<String>? = null
+    @Volatile private var blockedArtists: Set<String>? = null
 
+    private fun ensureBlockCache(context: android.content.Context){
+        if (blockedVideos != null && blockedArtists != null) return
+        val p = context.getSharedPreferences("dezznuts_prefs", android.content.Context.MODE_PRIVATE)
+        blockedVideos = p.getStringSet("yt_blocked_videos", emptySet()).orEmpty().toSet()
+        blockedArtists = p.getStringSet("yt_blocked_artists", emptySet()).orEmpty().toSet()
+    }
+
+    fun isEnabled(context: android.content.Context): Boolean{
+        ensureBlockCache(context)
+        return context.getSharedPreferences("dezznuts_prefs", android.content.Context.MODE_PRIVATE).getBoolean(KEY, false)
+    }
     fun setEnabled(context: android.content.Context, on: Boolean) =
         context.getSharedPreferences("dezznuts_prefs", android.content.Context.MODE_PRIVATE).edit().putBoolean(KEY, on).apply()
 
     /** Seguir con la siguiente recomendada de YouTube al terminar una canción de YT (por defecto sí). */
-    fun isAutoNext(context: android.content.Context) =
-        context.getSharedPreferences("dezznuts_prefs", android.content.Context.MODE_PRIVATE).getBoolean("yt_autonext", true)
-
+    fun isAutoNext(context: android.content.Context): Boolean{
+        ensureBlockCache(context)
+        return context.getSharedPreferences("dezznuts_prefs", android.content.Context.MODE_PRIVATE).getBoolean("yt_autonext", true)
+    }
     fun setAutoNext(context: android.content.Context, on: Boolean) =
         context.getSharedPreferences("dezznuts_prefs", android.content.Context.MODE_PRIVATE).edit().putBoolean("yt_autonext", on).apply()
 
@@ -67,6 +78,39 @@ object YtMusic {
         "tiktok", "shorts", "compilation", "funny moments"
     )
 
+    private fun normalizeArtistKey(raw: String): String =
+        cleanArtist(raw).lowercase().filter { it.isLetterOrDigit() }
+
+    fun blockTrack(context: android.content.Context, trackUrl: String){
+        ensureBlockCache(context)
+        val vid = extractVideoId(trackUrl) ?: return
+        val updated = blockedVideos.orEmpty() + vid
+        blockedVideos = updated
+        context.getSharedPreferences("dezznuts_prefs", android.content.Context.MODE_PRIVATE)
+            .edit().putStringSet("yt_blocked_videos", updated).apply()
+    }
+
+    fun blockArtist(context: android.content.Context, rawArtist: String){
+        ensureBlockCache(context)
+        val key = normalizeArtistKey(rawArtist)
+        if (key.isEmpty() || key == "artistadesconocido") return
+        val updated = blockedArtists.orEmpty() + key
+        blockedArtists = updated
+        context.getSharedPreferences("dezznuts_prefs", android.content.Context.MODE_PRIVATE)
+            .edit().putStringSet("yt_blocked_artists", updated).apply()
+    }
+
+    fun isBlocked(trackUrl: String, artist: String, videoId: String? = extractVideoId(trackUrl)): Boolean{
+        val vids = blockedVideos
+        if (!vids.isNullOrEmpty() && videoId != null && videoId in vids) return true
+        val artists = blockedArtists
+        if (!artists.isNullOrEmpty()){
+            val key = normalizeArtistKey(artist)
+            if (key.isNotEmpty() && key in artists) return true
+        }
+        return false
+    }
+
     /** Canciones que coinciden con [query] (hasta ~20 de la primera página). Lanza [IOException] si no hay red. */
     fun search(query: String): List<YtTrack> {
         init
@@ -78,7 +122,8 @@ object YtMusic {
                 val nameLower = item.name.lowercase()
                 val hasDuration = item.duration >= 1L
                 val isNotUgc = UGC_FILTER.none{ nameLower.contains(it)}
-                hasDuration && isNotUgc
+                val cleanArtistName = cleanArtist(item.uploaderName.orEmpty())
+                hasDuration && isNotUgc && !isBlocked(item.url, cleanArtistName)
             }
             .map { item ->
                 val cleanArtistName = cleanArtist(item.uploaderName.orEmpty())
@@ -108,7 +153,17 @@ object YtMusic {
     fun resolve(trackUrl: String, metered: Boolean = false, preferLength: Long? = null): Resolved = synchronized(locks.getOrPut(trackUrl) { Any() }) {
         // Un cerrojo por canción: si la precarga de la búsqueda aún está en curso cuando la tocas, esperas a que termine
         // en vez de pedirla dos veces; otras canciones no se bloquean entre sí.
-        synchronized(cache) { cache[trackUrl]?.takeIf { System.currentTimeMillis() - it.at < TTL_MS }?.let { return@synchronized it } }
+        synchronized(cache) {
+            cache[trackUrl]?.takeIf { System.currentTimeMillis() - it.at < TTL_MS }?.let { cached ->
+                return@synchronized Resolved (
+                    audioUrl = cached.audioUrl,
+                    related = cached.related.filterNot { isBlocked(it.url, it.artist) },
+                    durationSec = cached.durationSec,
+                    bitrate = cached.bitrate,
+                    at = cached.at
+                )
+            }
+        }
         init
         val info = StreamInfo.getInfo(ServiceList.YouTube, trackUrl)
         // Wi-Fi: el de más bitrate. Datos móviles: el mejor hasta ~130 kbps (Opus 128/AAC 128 suenan casi igual y
@@ -122,7 +177,8 @@ object YtMusic {
         val related = info.relatedItems.filterIsInstance<StreamInfoItem>()
             .filter { item ->
                 val nameLower = item.name.lowercase()
-                item.duration >= 1L && UGC_FILTER.none { nameLower.contains(it) }
+                val cleanArtistName = cleanArtist(item.uploaderName.orEmpty())
+                item.duration >= 1L && UGC_FILTER.none { nameLower.contains(it) } && !isBlocked(item.url, cleanArtistName)
             }
             .map { item ->
                 val cleanArtistName = cleanArtist(item.uploaderName.orEmpty())
@@ -260,6 +316,7 @@ object YtMusic {
                 ?: extractArtistFromByline(renderer.optJSONObject("shortBylineText"))
                     .orEmpty()
             val cleanedArtist = cleanArtist(rawArtist).ifEmpty { "Artista desconocido" }
+            if (isBlocked("https://music.youtube.com/watch?v=$vid", cleanedArtist, videoId = vid)) continue
             val cleanedTitle = cleanTitle(rawTitle, cleanedArtist)
 
             val thumbs = renderer.optJSONObject("thumbnail")?.optJSONArray("thumbnails")

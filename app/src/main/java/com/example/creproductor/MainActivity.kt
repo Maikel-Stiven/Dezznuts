@@ -1,6 +1,5 @@
 package com.example.creproductor
 
-import com.example.creproductor.i18n.tr
 
 import com.example.creproductor.gui.CoverAccentTheme
 import androidx.compose.ui.platform.LocalDensity
@@ -23,9 +22,7 @@ import androidx.activity.viewModels
 import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.animation.slideInVertically
 import androidx.compose.animation.slideOutVertically
-import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.*
-import androidx.compose.foundation.lazy.items
 import androidx.compose.material3.*
 import androidx.compose.runtime.*
 import androidx.compose.ui.Modifier
@@ -66,8 +63,11 @@ import com.example.creproductor.gui.SongMenuSheet
 import com.example.creproductor.gui.TrackInfoDialog
 import com.example.creproductor.gui.UiState
 import com.example.creproductor.ui.theme.DEZZNUTStheme
-import kotlinx.coroutines.launch
 import coil.Coil
+import com.example.creproductor.data.YtTrack
+import com.example.creproductor.gui.YtAddToPlaylistDialog
+import com.example.creproductor.gui.YtCreatePlaylistDialog
+import com.example.creproductor.gui.YtTrackMenuSheet
 
 
 private const val FEEDBACK_URL = "https://github.com/Maikel-Stiven/Dezznuts/issues/new"
@@ -217,6 +217,9 @@ class MainActivity : ComponentActivity() {
                     // El ⋮ de cualquier canción abre el menú de acciones (SongMenuSheet).
                     var songMenuFor by remember { mutableStateOf<Song?>(null) }
                     var songInfoFor by remember { mutableStateOf<Song?>(null) }
+                    var ytSongForMenu by remember { mutableStateOf<Song?>(null) }
+                    var ytTrackToAddToPlaylist by remember { mutableStateOf<YtTrack?>(null) }
+                    var showCreateYtPlaylistDialog by remember { mutableStateOf(false) }
                     val focusManager = LocalFocusManager.current
                     val keyboardController = LocalSoftwareKeyboardController.current
                     // Abrir el menú de una canción también suelta el foco: si el buscador lo conserva,
@@ -427,6 +430,11 @@ class MainActivity : ComponentActivity() {
                                                 onSongSelected = {song -> viewModel.playSong(song, customQueue = activeSongsQueue)},
                                                 onToggleRepeatMode = {viewModel.toggleRepeatMode()},
                                                 onRemoveQueue = {song -> viewModel.removeFromQueue(song)}, onSaveQueue = { viewModel.saveQueueAsPlaylist(it) },
+                                                onOpenYtTrackMenu = {song ->
+                                                    focusManager.clearFocus(force = true)
+                                                    keyboardController?.hide()
+                                                    ytSongForMenu = song
+                                                },
                                                 onMoveQueueItem = { from, to -> viewModel.moveQueueItem(from, to) },
                                                 onDismiss = { isPlayerFullScreenVisible = false },
                                                 onToggleFavorite = { song -> viewModel.toggleFavorite(song) }
@@ -465,6 +473,72 @@ class MainActivity : ComponentActivity() {
 
                         songInfoFor?.let { song ->
                             TrackInfoDialog(song, audioInfo) { songInfoFor = null }
+                        }
+
+                        ytSongForMenu?.let { song ->
+                            val ytTrack = YtTrack(
+                                url = song.contentUri.toString(),
+                                title = song.title,
+                                artist = song.artist,
+                                durationSec = song.duration / 1000L,
+                                thumbnail = song.albumArtUri?.toString()
+                            )
+                            YtTrackMenuSheet(
+                                track = ytTrack,
+                                onDismiss = {ytSongForMenu = null},
+                                onPlay = {
+                                    viewModel.playSong(song)
+                                    ytSongForMenu = null
+                                },
+                                onGoToArtist = {artistName ->
+                                    ytSongForMenu = null
+                                    isPlayerFullScreenVisible = false
+                                    viewModel.requestNav(NavRequest.Artist(artistName))
+                                },
+                                onAddToPlaylist ={
+                                    ytTrackToAddToPlaylist = ytTrack
+                                    ytSongForMenu = null
+                                },
+                                downloaded = viewModel.isYtDownloaded(ytTrack.url),
+                                onDownload = {viewModel.downloadYt(listOf(it))},
+                                onRemoveDownload = {viewModel.deleteYtDownload(it.url)},
+                                onNotInterested = { _, blockArtist ->
+                                    viewModel.markYtNotInterested(song, blockArtist)
+                                    ytSongForMenu = null
+                                }
+                            )
+                        }
+
+                        ytTrackToAddToPlaylist?.let { track ->
+                            val ytPlaylists by viewModel.ytPlaylists.collectAsStateWithLifecycle()
+                            YtAddToPlaylistDialog(
+                                playlists = ytPlaylists,
+                                track = track,
+                                onDismiss = {ytTrackToAddToPlaylist = null},
+                                onSelectedPlaylist = {targetPlaylist ->
+                                    viewModel.addTrackToYtPlaylist(targetPlaylist.id, track)
+                                    ytTrackToAddToPlaylist = null
+                                },
+                                onCreateNewClick = {
+                                    showCreateYtPlaylistDialog = true
+                                }
+                            )
+                        }
+
+                        if (showCreateYtPlaylistDialog){
+                            YtCreatePlaylistDialog(
+                                onDismiss = {showCreateYtPlaylistDialog = false},
+                                onCreate = { name ->
+                                    viewModel.createYtPlaylist(name)
+                                    ytTrackToAddToPlaylist?.let { track ->
+                                        viewModel.ytPlaylists.value.lastOrNull()?.let {
+                                            viewModel.addTrackToYtPlaylist(it.id, track)
+                                        }
+                                        ytTrackToAddToPlaylist = null
+                                    }
+                                    showCreateYtPlaylistDialog = false
+                                }
+                            )
                         }
 
                         songToEdit?.let { song ->

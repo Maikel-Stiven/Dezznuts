@@ -301,6 +301,7 @@ fun YtMusicScreen(
                     YtMusicResults(
                         query = query,
                         filter = selectedFilter,
+                        refreshKey = reload,
                         onPlay = { track -> addToHistory(query); playTrack(track) },
                         onTrackOptionsClick = { selectedTrackForMenu = it }
                     )
@@ -345,7 +346,11 @@ fun YtMusicScreen(
             },
             downloaded = viewModel.isYtDownloaded(track.url),
             onDownload = { viewModel.downloadYt(listOf(it)) },
-            onRemoveDownload = { viewModel.deleteYtDownload(it.url) }
+            onRemoveDownload = { viewModel.deleteYtDownload(it.url) },
+            onNotInterested = {targetTrack, blockArtist ->
+                viewModel.markYtTrackNotInterested(targetTrack, blockArtist)
+                reload++
+            }
         )
     }
 
@@ -384,6 +389,7 @@ fun YtMusicScreen(
 fun YtMusicResults(
     query: String,
     filter: String = "Todos",
+    refreshKey: Int = 0,
     onPlay: (YtTrack) -> Unit,
     onTrackOptionsClick: (YtTrack) -> Unit = {}
 ) {
@@ -398,12 +404,16 @@ fun YtMusicResults(
     }
 
     val rawList = results?.getOrNull().orEmpty()
-    val list = remember(rawList, filter) {
-        when (filter) {
-            "Canciones" -> rawList.filter { it.title.isNotBlank() }
-            "Artistas" -> rawList.filter { it.artist.contains(query, ignoreCase = true) }
-            else -> rawList
-        }
+    val list = remember(rawList, filter, refreshKey) {
+        rawList
+            .filterNot { YtMusic.isBlocked(it.url, it.artist) }
+            .let { visible ->
+                when (filter) {
+                    "Canciones" -> rawList.filter { it.title.isNotBlank() }
+                    "Artistas" -> rawList.filter { it.artist.contains(query, ignoreCase = true) }
+                    else -> visible
+                }
+            }
     }
 
     when {
