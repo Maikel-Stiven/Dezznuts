@@ -141,7 +141,18 @@ internal fun YtHomeContent(
                         ListItem(
                             headlineContent = { Text(t.title, maxLines = 1, overflow = TextOverflow.Ellipsis) },
                             supportingContent = { Text(t.artist, maxLines = 1, overflow = TextOverflow.Ellipsis) },
-                            leadingContent = { AsyncImage(t.thumbnail, null, contentScale = ContentScale.Crop, modifier = Modifier.size(48.dp).clip(MaterialTheme.shapes.small)) },
+                            leadingContent = {
+                                val thumbModifier = if (t.isVideo){
+                                    Modifier.width(85.dp).height(48.dp)
+                                }else{
+                                    Modifier.size(48.dp)
+                                }
+                                AsyncImage(
+                                    model = t.thumbnail,
+                                    contentDescription = null,
+                                    contentScale = ContentScale.Crop,
+                                    modifier = thumbModifier.clip(MaterialTheme.shapes.small))
+                            },
                             trailingContent = {
                                 IconButton(onClick = { onTrackOptionsClick(t) }) {
                                     Icon(
@@ -276,16 +287,22 @@ private fun YtPlaylistCard(playlist: YtPlaylist, onClick: () -> Unit){
 
 @Composable
 private fun YtItemCard(item: YtItem, onClick: () -> Unit) {
-    Column(Modifier.width(140.dp).clip(MaterialTheme.shapes.medium).clickable(onClick = onClick)) {
+    val isVideo = item.track?.isVideo == true
+    val cardWidth = if (isVideo) 248.dp else 140.dp
+    Column(Modifier.width(cardWidth).clip(MaterialTheme.shapes.medium).clickable(onClick = onClick)) {
         AsyncImage(
-            model = item.thumbnail, contentDescription = null, contentScale = ContentScale.Crop,
-            modifier = Modifier.size(140.dp).clip(MaterialTheme.shapes.medium)
+            model = item.thumbnail,
+            contentDescription = null,
+            contentScale = ContentScale.Crop,
+            modifier = Modifier
+                .width(cardWidth)
+                .height(140.dp)
+                .clip(MaterialTheme.shapes.medium)
         )
         Text(item.title, style = MaterialTheme.typography.bodyMedium, fontWeight = FontWeight.Medium, maxLines = 2, overflow = TextOverflow.Ellipsis, modifier = Modifier.padding(top = 6.dp))
         if (item.subtitle.isNotBlank()) Text(item.subtitle, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant, maxLines = 1, overflow = TextOverflow.Ellipsis)
     }
 }
-
 /** Atajo cuadrado del inicio: portada (o el pulgar de "Me gusta") y título. */
 @Composable
 private fun ShortcutTile(modifier: Modifier, title: String, thumbnail: String?, onClick: () -> Unit) {

@@ -81,6 +81,11 @@ import com.example.creproductor.ui.theme.AppStyle
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
 import java.io.File
+import com.example.creproductor.data.CoverFetcher
+import com.example.creproductor.data.RemoteMetaDataResult
+import com.example.creproductor.data.YtMusic
+import com.example.creproductor.data.YtPlaylist
+import com.example.creproductor.data.YtPlaylistSerializer
 
 /** Petición de ir a la ficha de un álbum o artista desde el menú de una canción; la consume `MainScreen`. */
 sealed interface NavRequest {
@@ -973,33 +978,38 @@ class MusicViewModel (application: Application) : AndroidViewModel(application) 
            }
 
            // Cola mixta (locales + YouTube): va por el camino general, que ya sabe cargar las dos.
-           if (!customQueue.isNullOrEmpty() && customQueue.all { it.isYoutube }) {
-               val ytTracks = customQueue.map { s ->
-                  com.example.creproductor.data.YtTrack(
-                      s.contentUri.toString(),
-                      s.title,
-                      s.artist,
-                      s.duration / 1000,
-                      s.albumArtUri?.toString()
-                  )
-               }
-               val index = customQueue.indexOfFirst { it.id == song.id }.coerceAtLeast(0)
-               playYtQueue(ytTracks, index, isStatic = true)
-               return
-           }
-           if (customQueue.isNullOrEmpty()) {
-
-            playYt(
-                com.example.creproductor.data.YtTrack(
-                    song.contentUri.toString(),
-                    song.title,
-                    song.artist,
-                    song.duration / 1000,
-                    song.albumArtUri?.toString()
+            if (!customQueue.isNullOrEmpty() && customQueue.all { it.isYoutube }) {
+                val ytTracks = customQueue.map { s ->
+                    val thumbStr = s.albumArtUri?.toString()
+                   YtTrack(
+                        url = s.contentUri.toString(),
+                        title = s.title,
+                        artist = s.artist,
+                        durationSec = s.duration / 1000,
+                        thumbnail = thumbStr,
+                        album = s.album.takeUnless { it == "YouTube Music" },
+                        isVideo = YtMusic.isVideoThumbnailUrl(thumbStr)
+                    )
+                }
+                val index = customQueue.indexOfFirst { it.id == song.id }.coerceAtLeast(0)
+                playYtQueue(ytTracks, index, isStatic = true)
+                return
+            }
+            if (customQueue.isNullOrEmpty()) {
+                val thumbStr = song.albumArtUri?.toString()
+                playYt(
+                    YtTrack(
+                        url = song.contentUri.toString(),
+                        title = song.title,
+                        artist = song.artist,
+                        durationSec = song.duration / 1000,
+                        thumbnail = thumbStr,
+                        album = song.album.takeUnless { it == "YouTube Music" },
+                        isVideo = YtMusic.isVideoThumbnailUrl(thumbStr)
+                    )
                 )
-            )
-            return
-           }
+                return
+            }
         }
 
         val queueToUse =
@@ -1143,27 +1153,31 @@ class MusicViewModel (application: Application) : AndroidViewModel(application) 
     }
 
     private fun ytSong(
-        track: com.example.creproductor.data.YtTrack,
-        meta: com.example.creproductor.data.RemoteMetaDataResult?
-    ) = Song(
-        id = -(1L shl 62) - (track.url.hashCode().toLong() and 0xFFFFFFFFL),
-        title = com.example.creproductor.data.YtMusic.cleanTitle(track.title, track.artist),
-        artist = com.example.creproductor.data.YtMusic.cleanArtist(track.artist),
-        album = meta?.album?.takeIf { it.isNotBlank() } ?: track.album?.takeIf { it.isNotBlank() } ?: "YouTube Music",
-        duration = track.durationSec * 1000,
-        contentUri = Uri.parse(track.url),
-        // La miniatura de YouTube es un fotograma de video (16:9, con bordes): la portada oficial es cuadrada y limpia.
-        albumArtUri = (meta?.highResCoverUrl ?: track.thumbnail)?.let(Uri::parse),
-        genre = "YouTube Music"
-    )
+        track: YtTrack,
+        meta: RemoteMetaDataResult?
+    ): Song {
+        val trackThumb = track.thumbnail?.takeIf { it.isNotBlank() }
+        val isVideoThumb = track.isVideo || YtMusic.isVideoThumbnailUrl(trackThumb)
+        val resolvedCover = if (!isVideoThumb && trackThumb != null) trackThumb else (meta?.highResCoverUrl ?: trackThumb)
+        return Song(
+            id = -(1L shl 62) - (track.url.hashCode().toLong() and 0xFFFFFFFFL),
+            title = YtMusic.cleanTitle(track.title, track.artist),
+            artist = YtMusic.cleanArtist(track.artist),
+            album = track.album?.takeIf { it.isNotBlank() } ?: meta?.album?.takeIf { it.isNotBlank() } ?: "YouTube Music",
+            duration = track.durationSec * 1000,
+            contentUri = Uri.parse(track.url),
+            albumArtUri = resolvedCover?.let(Uri::parse),
+            genre = "YouTube Music"
+        )
+    }
 
-    private suspend fun ytMeta(track: com.example.creproductor.data.YtTrack) =
+    private suspend fun ytMeta(track: YtTrack) =
         kotlinx.coroutines.withTimeoutOrNull(2500) {
-            com.example.creproductor.data.CoverFetcher.fetchOfficialCover(
-                com.example.creproductor.data.YtMusic.cleanTitle(
+            CoverFetcher.fetchOfficialCover(
+                YtMusic.cleanTitle(
                     track.title,
                     track.artist
-                ), com.example.creproductor.data.YtMusic.cleanArtist(track.artist)
+                ), YtMusic.cleanArtist(track.artist)
             )
         }
 
@@ -1271,13 +1285,32 @@ class MusicViewModel (application: Application) : AndroidViewModel(application) 
             val url = song.contentUri.toString()
             launch { ytAppendRecommendation(song, url) } // en paralelo: no espera a la portada
             val meta = withContext(Dispatchers.IO) {
-                runCatching { ytMeta(com.example.creproductor.data.YtTrack(url, song.title, song.artist, song.duration / 1000, song.albumArtUri?.toString())) }.getOrNull()
+                runCatching {
+                    val currentArt = song.albumArtUri?.toString()
+                    ytMeta(
+                        YtTrack(
+                            url = url,
+                            title = song.title,
+                            artist = song.artist,
+                            durationSec = song.duration / 1000,
+                            thumbnail = currentArt,
+                            album = song.album.takeUnless { it == "YouTube Music" },
+                            isVideo = YtMusic.isVideoThumbnailUrl(currentArt)
+                        )
+                    )
+                }.getOrNull()
             }
             val controller = mediaController ?: return@launch
             if (meta != null) {
+                val currentArt = song.albumArtUri?.toString()
+                val shouldReplaceArt = currentArt.isNullOrBlank() || YtMusic.isVideoThumbnailUrl(currentArt)
                 val updated = song.copy(
-                    album = meta.album.takeIf { it.isNotBlank() } ?: song.album,
-                    albumArtUri = meta.highResCoverUrl?.let(Uri::parse) ?: song.albumArtUri
+                    album = if (song.album.isBlank() || song.album == "YouTube Music") {
+                        meta.album.takeIf { it.isNotBlank() } ?: song.album
+                    } else song.album,
+                    albumArtUri = if (shouldReplaceArt) {
+                        meta.highResCoverUrl?.let(Uri::parse) ?: song.albumArtUri
+                    } else song.albumArtUri
                 )
                 val q = _currentQueue.value.toMutableList()
                 val i = q.indexOfFirst { it.id == song.id }
@@ -1290,22 +1323,22 @@ class MusicViewModel (application: Application) : AndroidViewModel(application) 
             }
         }
     }
-
-    private suspend fun ytAppendRecommendation(song: Song, url: String){
+    private suspend fun ytAppendRecommendation(song: Song, url: String) {
         val app = getApplication<Application>()
         val queue = _currentQueue.value
-        if (isStaticQueue || queue.lastOrNull()?.id != song.id || queue.size >= MAX_YT_QUEUE_SIZE ||
-            !com.example.creproductor.data.YtMusic.isAutoNext(app)) return
+        if (queue.lastOrNull()?.id != song.id || queue.size >= MAX_YT_QUEUE_SIZE ||
+            !YtMusic.isAutoNext(app)) return
 
-        val batch = withContext(Dispatchers.IO){
-            runCatching { com.example.creproductor.data.YtMusic.fetchRadioQueue(url, limit = 49) }
+        val batch = withContext(Dispatchers.IO) {
+            runCatching { YtMusic.fetchRadioQueue(url, limit = 49) }
                 .getOrNull()
                 ?.takeIf { it.isNotEmpty() }
-                ?: runCatching { com.example.creproductor.data.YtMusic.resolve(url).related }
+                ?: runCatching { YtMusic.resolve(url).related }
                     .getOrDefault(emptyList())
         }
         if (batch.isEmpty() || _currentQueue.value.lastOrNull()?.id != song.id) return
 
+        isStaticQueue = false
         val maxToAdd = (MAX_YT_QUEUE_SIZE - _currentQueue.value.size).coerceAtLeast(0)
         val filtered = batch.filter {
             it.url !in ytPlayed && it.durationSec in 30..1200 && !sameTitle(it.title, song.title)

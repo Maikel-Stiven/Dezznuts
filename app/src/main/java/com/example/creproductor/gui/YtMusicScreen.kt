@@ -769,11 +769,16 @@ fun YtMusicScreen(
                                             headlineContent = { Text(track.title, maxLines = 1, overflow = TextOverflow.Ellipsis) },
                                             supportingContent = { Text(track.artist, maxLines = 1, overflow = TextOverflow.Ellipsis) },
                                             leadingContent = {
+                                                val thumbModifier = if (track.isVideo){
+                                                    Modifier.width(85.dp).height(48.dp)
+                                                }else{
+                                                    Modifier.size(48.dp)
+                                                }
                                                 AsyncImage(
                                                     model = track.thumbnail,
                                                     contentDescription = null,
                                                     contentScale = ContentScale.Crop,
-                                                    modifier = Modifier.size(48.dp).clip(MaterialTheme.shapes.small)
+                                                    modifier = thumbModifier.clip(MaterialTheme.shapes.small)
                                                 )
                                             },
                                             trailingContent = {

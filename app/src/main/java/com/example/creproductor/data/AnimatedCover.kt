@@ -53,8 +53,7 @@ object AnimatedCover {
         else "$artist|t:${cleanTitle(song).lowercase()}"
     }
     private fun cacheFile(context: Context, song: Song) =
-        File(File(context.cacheDir, "animated_cover_v3"), "${key(song).hashCode().toUInt().toString(16)}.txt")
-
+        File(File(context.cacheDir, "animated_cover_v4"), "${key(song).hashCode().toUInt().toString(16)}.txt")
     /** Álbum de verdad: la etiqueta provisional "YouTube Music" no es un álbum (iTunes lo averigua por título y artista). */
     private fun realAlbum(song: Song) =
         song.album.takeUnless { it.isBlank() || it.startsWith("<") || (song.isYoutube && it == "YouTube Music") }.orEmpty()
@@ -116,7 +115,6 @@ object AnimatedCover {
     private suspend fun findBlocking(context: Context, song: Song): String? {
         if (!eligible(song)) return null
         val title = cleanTitle(song)
-        val artist = cleanArtist(song)
         val f = cacheFile(context, song)
         val k = key(song)
         failedAt[k]?.let { if (SystemClock.elapsedRealtime() - it < RETRY_FAIL_MS) throw IOException("falló hace poco") }
@@ -125,21 +123,24 @@ object AnimatedCover {
         }
         val album = realAlbum(song)
         val fromItunes = CoverFetcher.albumCandidates(song.title, song.artist)
-        val candidates = (listOf(album, baseAlbum(album)) + fromItunes.orEmpty())
-            .filter { it.isNotBlank() && !it.startsWith("<") }.distinct().take(4)
+        val fallbackSingles = if (album.isBlank()) listOf("$title - Single", "") else listOf("")
+        val candidates = (listOf(album, baseAlbum(album)) + fromItunes.orEmpty() + fallbackSingles)
+            .map { it.trim() }
+            .filter { !it.startsWith("<") }
+            .distinct()
+            .take(5)
         var failed: IOException? = null
         var answered = 0
-        for (album in candidates) {
-            currentCoroutineContext().ensureActive()   // saltar de canción cancela lo que quedaba por preguntar
+        for (candidateAlbum in candidates) {
+            currentCoroutineContext().ensureActive()
             try {
                 answered++
-                ask(song, album)?.let { hit ->
+                ask(song, candidateAlbum)?.let { hit ->
                     runCatching { f.apply { parentFile?.mkdirs() }.writeText(hit) }
                     return hit
                 }
             } catch (e: IOException) { answered--; failed = e }
         }
-        // Si alguna consulta falló (o iTunes no contestó), el "no hay" no es fiable: no se guarda.
         if (fromItunes == null && failed == null) return null
         if (failed != null) {
             if (answered == 0) { failedAt[k] = SystemClock.elapsedRealtime(); throw failed } else return null
@@ -147,6 +148,5 @@ object AnimatedCover {
         runCatching { f.apply { parentFile?.mkdirs() }.writeText(NONE) }
         return null
     }
-
     private fun enc(s: String) = URLEncoder.encode(s, "UTF-8")
 }
