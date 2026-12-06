@@ -1,5 +1,7 @@
 package com.example.creproductor.data
 
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.withContext
 import java.io.IOException
 import java.net.HttpURLConnection
 import java.net.URL
@@ -14,6 +16,9 @@ import org.schabi.newpipe.extractor.stream.StreamInfo
 import org.schabi.newpipe.extractor.stream.StreamInfoItem
 import org.json.JSONArray
 import org.json.JSONObject
+import java.text.Normalizer
+import kotlinx.coroutines.async
+import kotlinx.coroutines.coroutineScope
 
 /** Una canción de YouTube Music tal como la devuelve la búsqueda. */
 data class YtTrack(
@@ -48,6 +53,37 @@ data class YtAlbumDetail(
     val tracks: List<YtTrack>
 )
 
+sealed interface YtTopResult {
+    data class Artist(
+        val browseId: String,
+        val name: String,
+        val subtitle: String,
+        val thumbnail: String
+    ) : YtTopResult
+
+    data class Album(
+        val browseId: String,
+        val title: String,
+        val artist: String,
+        val year: String,
+        val thumbnail: String
+    ) : YtTopResult
+
+    data class Playlist(
+        val browseId: String,
+        val title: String,
+        val subtitle: String,
+        val thumbnail: String
+    ) : YtTopResult
+}
+
+data class YtSearchResponse(
+    val topResult: YtTopResult? = null,
+    val tracks: List<YtTrack> = emptyList(),
+    val albums: List<YtTopResult.Album> = emptyList(),
+    val playlists: List<YtTopResult.Playlist> = emptyList(),
+    val artists: List<YtTopResult.Artist> = emptyList()
+)
 /**
  * YouTube Music sin cuenta, con [NewPipeExtractor](https://github.com/TeamNewPipe/NewPipeExtractor) (GPLv3): él se
  * encarga de InnerTube, de descifrar las direcciones y de seguir los cambios de YouTube. Es una vía no oficial: puede
@@ -137,6 +173,16 @@ object YtMusic {
 
     /** Canciones que coinciden con [query] (hasta ~20 de la primera página). Lanza [IOException] si no hay red. */
     fun search(query: String): List<YtTrack> {
+        val cleanQuery = query.trim()
+        if (cleanQuery.isEmpty()) return emptyList()
+
+        val innerTubeTracks = runCatching {
+            val json = postInnerTube("search", JSONObject().put("query", cleanQuery))
+            parseSearchResponse(json)
+        }.getOrNull().orEmpty()
+
+        if (innerTubeTracks.isNotEmpty()) return innerTubeTracks
+
         init
         val extractor = ServiceList.YouTube.getSearchExtractor(query, listOf(YoutubeSearchQueryHandlerFactory.MUSIC_SONGS), "")
         extractor.fetchPage()
@@ -160,6 +206,121 @@ object YtMusic {
                     thumbnail = item.thumbnails.maxByOrNull { t -> t.width }?.url?.let(::upgradeThumbnailUrl)
                 )
             }
+    }
+
+    private fun parseSearchResponse(json: JSONObject): List<YtTrack>{
+        val sections = json.optJSONObject("contents")
+            ?.optJSONObject("tabbedSearchResultsRenderer")
+            ?.optJSONArray("tabs")
+            ?.optJSONObject(0)
+            ?.optJSONObject("tabRenderer")
+            ?.optJSONObject("content")
+            ?.optJSONObject("sectionListRenderer")
+            ?.optJSONArray("contents") ?: return emptyList()
+
+        val result = mutableListOf<YtTrack>()
+        val seenIds = HashSet<String>()
+
+        fun addIfValid(track: YtTrack?){
+            if (track == null) return
+            val vid = extractVideoId(track.url) ?: return
+            if (!seenIds.add(vid)) return
+            if (UGC_FILTER.any { track.title.lowercase().contains(it) }) return
+            if (isBlocked(track.url, track.artist, videoId = vid)) return
+            result.add(track)
+        }
+
+        for (i in 0 until sections.length()){
+            val sec = sections.optJSONObject(i) ?: continue
+
+            sec.optJSONObject("musicCardShelfRenderer")?.let { card ->
+                parseCardShelfTrack(card)?.let(::addIfValid)
+                val cardItems = card.optJSONArray("contents")
+                if (cardItems != null){
+                    for (j in 0 until cardItems.length()){
+                        var r = cardItems.optJSONObject(j)?.optJSONObject("musicResponsiveListItemRenderer") ?: continue
+                        addIfValid(parseShelfTrack(r, defaultArtist = "", fallbackThumb = null))
+                    }
+                }
+            }
+
+            sec.optJSONObject("musicShelfRenderer")?.let { shelf ->
+                val items = shelf.optJSONArray("contents") ?: return@let
+                for (j in 0 until items.length()){
+                    val renderer = items.optJSONObject(j)
+                        ?.optJSONObject("musicResponsiveListItemRenderer") ?: continue
+                    addIfValid(parseShelfTrack(renderer, defaultArtist = "", fallbackThumb = null))
+                }
+            }
+        }
+        return result
+    }
+
+    private fun parseCardShelfTrack(card: JSONObject): YtTrack?{
+        val titleRun = card.optJSONObject("title")?.optJSONArray("runs")?.optJSONObject(0)
+        val rawTitle = titleRun?.optString("text")?.takeIf { it.isNotBlank() } ?: return null
+        val videoId  = titleRun.optJSONObject("navigationEndpoint")
+            ?.optJSONObject("watchEndpoint")
+            ?.optString("videoId")
+            ?.takeIf { it.isNotBlank() }
+            ?: card.optJSONObject("onTap")
+                ?.optJSONObject("watchEndpoint")
+                ?.optString("videoId")
+                ?.takeIf { it.isNotBlank() }
+            ?: return null
+
+        val artists = mutableListOf<String>()
+        var firstArtistId: String? = null
+        var albumTitle: String? = null
+        var albumId: String? = null
+        var durationSec = 0L
+
+        val subRuns = card.optJSONObject("subtitle")?.optJSONArray("runs")
+        if (subRuns != null) {
+            for (i in 0 until subRuns.length()) {
+                val run = subRuns.optJSONObject(i) ?: continue
+                val txt = run.optString("text").trim()
+                if (txt.isBlank() || txt == "•" || txt == "," || txt == "&" || isMetadataNoise(txt)) continue
+                val bId = run.optJSONObject("navigationEndpoint")
+                    ?.optJSONObject("browseEndpoint")
+                    ?.optString("browseId").orEmpty()
+                when {
+                    bId.startsWith("UC") -> {
+                        val c = cleanArtist(txt)
+                        if (c.isNotBlank() && c !in artists) artists.add(c)
+                        if (firstArtistId == null) firstArtistId = bId
+                    }
+                    bId.startsWith("MPREb") -> {
+                        albumTitle = txt
+                        albumId = bId
+                    }
+                    Regex("^\\d+:\\d{2}(:\\d{2})?$").matches(txt) -> durationSec = parseDurationSec(txt)
+                    artists.isEmpty() -> {
+                        val c = cleanArtist(txt)
+                        if (c.isNotBlank()) artists.add(c)
+                    }
+                }
+            }
+        }
+
+        val thumb = bestThumbnailUrl(
+            card.optJSONObject("thumbnail")
+                ?.optJSONObject("musicThumbnailRenderer")
+                ?.optJSONObject("thumbnail")
+                ?.optJSONArray("thumbnails")
+        )?.let(::upgradeThumbnailUrl)
+
+        val finalArtist = artists.joinToString(", ").ifBlank { "Artista desconocido" }
+        return YtTrack(
+            url = "https://music.youtube.com/watch?v=$videoId",
+            title = cleanTitle(rawTitle, finalArtist),
+            artist = finalArtist,
+            durationSec = durationSec,
+            thumbnail = thumb,
+            album = albumTitle,
+            albumBrowseId = albumId,
+            artistBrowseId = firstArtistId
+        )
     }
 
     /** Lo que sale de abrir una canción: el audio y las recomendadas de YouTube ("a continuación"). */
@@ -396,17 +557,104 @@ object YtMusic {
         return JSONObject(rawJson)
     }
 
+    private fun isCollectionBrowseId(id: String?): Boolean =
+        !id.isNullOrBlank() && (
+                id.startsWith("MPREb") ||
+                        id.startsWith("VL") ||
+                        id.startsWith("OLAK5uy_") ||
+                        id.startsWith("PL") ||
+                        id.startsWith("RDCLAK")
+                )
+
+    private fun normalizeCompare(raw: String): String =
+        Normalizer.normalize(cleanArtist(raw), Normalizer.Form.NFD)
+            .replace(Regex("\\p{M}"), "")
+            .lowercase()
+            .filter { it.isLetterOrDigit() }
+
+    private fun matchesText(candidate: String, target: String): Boolean {
+        val c = normalizeCompare(candidate)
+        val t = normalizeCompare(target)
+        if (c.isEmpty() || t.isEmpty()) return false
+        if (c == t) return true
+        return (c.length >= 3 && t.length >= 3) && (c.contains(t) || t.contains(c))
+    }
+
+    private fun isMetadataNoise(txt: String): Boolean {
+        val lower = txt.lowercase().trim()
+        if (lower in setOf(
+                "canción", "cancion", "song", "vídeo", "video",
+                "álbum", "album", "single", "sencillo", "ep",
+                "lista de reproducción", "lista", "playlist",
+                "artista", "artist", "episodio", "episode", "podcast"
+            )
+        ) return true
+        return Regex("^\\d+([.,]\\d+)?\\s*[kmb]?\\s*(de\\s+)?(vistas|views|reproducciones|plays|suscriptores|subscribers|usuarios mensuales|oyentes mensuales|monthly listeners)$").matches(lower)
+    }
+
+    /** Obtiene (artistBrowseId, albumBrowseId) exactos de una canción consultando InnerTube `next`. */
+    private fun fetchTrackBrowseIds(trackUrl: String?): Pair<String?, String?> {
+        val videoId = trackUrl?.let(::extractVideoId) ?: return null to null
+        val json = runCatching {
+            postInnerTube("next", JSONObject().put("videoId", videoId))
+        }.getOrNull() ?: return null to null
+
+        val contents = json.optJSONObject("contents")
+            ?.optJSONObject("singleColumnMusicWatchNextResultsRenderer")
+            ?.optJSONObject("tabbedRenderer")
+            ?.optJSONObject("watchNextTabbedResultsRenderer")
+            ?.optJSONArray("tabs")
+            ?.optJSONObject(0)
+            ?.optJSONObject("tabRenderer")
+            ?.optJSONObject("content")
+            ?.optJSONObject("musicQueueRenderer")
+            ?.optJSONObject("content")
+            ?.optJSONObject("playlistPanelRenderer")
+            ?.optJSONArray("contents") ?: return null to null
+
+        var targetRenderer: JSONObject? = null
+        for (i in 0 until contents.length()) {
+            val r = contents.optJSONObject(i)?.optJSONObject("playlistPanelVideoRenderer") ?: continue
+            if (r.optString("videoId") == videoId) {
+                targetRenderer = r
+                break
+            }
+            if (targetRenderer == null && r.optBoolean("selected", false)) {
+                targetRenderer = r
+            }
+        }
+        if (targetRenderer == null && contents.length() > 0) {
+            targetRenderer = contents.optJSONObject(0)?.optJSONObject("playlistPanelVideoRenderer")
+        }
+
+        var artistId: String? = null
+        var albumId: String? = null
+        val runs = targetRenderer?.optJSONObject("longBylineText")?.optJSONArray("runs")
+            ?: targetRenderer?.optJSONObject("shortBylineText")?.optJSONArray("runs")
+        if (runs != null) {
+            for (i in 0 until runs.length()) {
+                val bId = runs.optJSONObject(i)
+                    ?.optJSONObject("navigationEndpoint")
+                    ?.optJSONObject("browseEndpoint")
+                    ?.optString("browseId").orEmpty()
+                if (artistId == null && bId.startsWith("UC")) artistId = bId
+                if (albumId == null && bId.startsWith("MPREb")) albumId = bId
+            }
+        }
+        return artistId to albumId
+    }
+
     fun fetchArtistDetail(
         artistName: String,
         browseId: String? = null,
-        fallbackThumb: String? = null
+        fallbackThumb: String? = null,
+        trackUrl: String? = null
     ): YtArtistDetail {
         val cleanName = cleanArtist(artistName).ifBlank { artistName }
-        val resolvedId = if (!browseId.isNullOrBlank() && browseId.startsWith("UC")) {
-            browseId
-        } else {
-            findBrowseIdBySearch(cleanName, params = "EgWKAQIgAWoKEAMQBBAJEAoQBQ%3D%3D", prefix = "UC")
-        } ?: return YtArtistDetail(cleanName, null, null, fallbackThumb, emptyList(), emptyList(), emptyList())
+        val resolvedId = (if (!browseId.isNullOrBlank() && browseId.startsWith("UC")) browseId else null)
+            ?: fetchTrackBrowseIds(trackUrl).first
+            ?: findArtistBrowseIdBySearch(cleanName)
+            ?: return YtArtistDetail(cleanName, null, null, fallbackThumb, emptyList(), emptyList(), emptyList())
 
         val json = postInnerTube("browse", JSONObject().put("browseId", resolvedId))
         val header = json.optJSONObject("header")
@@ -474,25 +722,45 @@ object YtMusic {
                 }
 
                 section.optJSONObject("musicCarouselShelfRenderer")?.let { carousel ->
-                    val shelfTitle = firstRunText(
-                        carousel.optJSONObject("header")
-                            ?.optJSONObject("musicCarouselShelfBasicHeaderRenderer")
-                            ?.optJSONObject("title")
-                    ).orEmpty()
-                    val items = carousel.optJSONArray("contents") ?: return@let
+                    val basicHeader = carousel.optJSONObject("header")
+                        ?.optJSONObject("musicCarouselShelfBasicHeaderRenderer")
+                    val shelfTitle = firstRunText(basicHeader?.optJSONObject("title")).orEmpty()
+                    val isSingles = shelfTitle.contains("Single", ignoreCase = true) ||
+                            shelfTitle.contains("Sencillo", ignoreCase = true) ||
+                            shelfTitle.contains("EP", ignoreCase = true)
+                    val isAlbums = !isSingles && (
+                            shelfTitle.contains("Álbum", ignoreCase = true) ||
+                                    shelfTitle.contains("Album", ignoreCase = true)
+                            )
+                    if (!isSingles && !isAlbums) return@let
+
                     val parsedItems = mutableListOf<YtItem>()
-                    for (j in 0 until items.length()) {
-                        val twoRow = items.optJSONObject(j)
-                            ?.optJSONObject("musicTwoRowItemRenderer") ?: continue
-                        parseCarouselRelease(twoRow)?.let(parsedItems::add)
+                    val items = carousel.optJSONArray("contents")
+                    if (items != null) {
+                        for (j in 0 until items.length()) {
+                            val twoRow = items.optJSONObject(j)
+                                ?.optJSONObject("musicTwoRowItemRenderer") ?: continue
+                            parseCarouselRelease(twoRow)?.let(parsedItems::add)
+                        }
                     }
-                    when {
-                        shelfTitle.contains("Single", ignoreCase = true) ||
-                                shelfTitle.contains("Sencillo", ignoreCase = true) ||
-                                shelfTitle.contains("EP", ignoreCase = true) -> singles.addAll(parsedItems)
-                        shelfTitle.contains("Álbum", ignoreCase = true) ||
-                                shelfTitle.contains("Album", ignoreCase = true) -> albums.addAll(parsedItems)
+
+                    val moreBrowse = basicHeader?.optJSONObject("moreContentButton")
+                        ?.optJSONObject("buttonRenderer")
+                        ?.optJSONObject("navigationEndpoint")
+                        ?.optJSONObject("browseEndpoint")
+                    val moreId = moreBrowse?.optString("browseId")?.takeIf { it.isNotBlank() }
+                    val moreParams = moreBrowse?.optString("params")?.takeIf { it.isNotBlank() }
+                    if (moreId != null) {
+                        val expanded = runCatching {
+                            fetchDiscographyGrid(moreId, moreParams)
+                        }.getOrNull().orEmpty()
+                        if (expanded.size > parsedItems.size) {
+                            parsedItems.clear()
+                            parsedItems.addAll(expanded)
+                        }
                     }
+
+                    if (isSingles) singles.addAll(parsedItems) else albums.addAll(parsedItems)
                 }
             }
         }
@@ -508,17 +776,57 @@ object YtMusic {
         )
     }
 
+    private fun fetchDiscographyGrid(browseId: String, params: String?): List<YtItem> {
+        val body = JSONObject().put("browseId", browseId)
+        if (!params.isNullOrBlank()) body.put("params", params)
+        val json = postInnerTube("browse", body)
+        val sectionContents = json.optJSONObject("contents")
+            ?.optJSONObject("singleColumnBrowseResultsRenderer")
+            ?.optJSONArray("tabs")
+            ?.optJSONObject(0)
+            ?.optJSONObject("tabRenderer")
+            ?.optJSONObject("content")
+            ?.optJSONObject("sectionListRenderer")
+            ?.optJSONArray("contents") ?: return emptyList()
+
+        val result = mutableListOf<YtItem>()
+        for (i in 0 until sectionContents.length()) {
+            val sec = sectionContents.optJSONObject(i) ?: continue
+            val gridItems = sec.optJSONObject("gridRenderer")?.optJSONArray("items")
+            if (gridItems != null) {
+                for (j in 0 until gridItems.length()) {
+                    val twoRow = gridItems.optJSONObject(j)
+                        ?.optJSONObject("musicTwoRowItemRenderer") ?: continue
+                    parseCarouselRelease(twoRow)?.let(result::add)
+                }
+            }
+        }
+        return result
+    }
+
     private fun fetchShelfTracksByBrowse(
         browseId: String,
         params: String? = null,
         defaultArtist: String,
         fallbackThumb: String?,
-        limit: Int = 30
+        limit: Int = 30,
+        albumTitle: String? = null,
+        albumBrowseId: String? = null
     ): List<YtTrack> {
         val body = JSONObject().put("browseId", browseId)
         if (!params.isNullOrBlank()) body.put("params", params)
         val json = postInnerTube("browse", body)
+        return extractTracksFromBrowseJson(json, defaultArtist, fallbackThumb, limit, albumTitle, albumBrowseId)
+    }
 
+    private fun extractTracksFromBrowseJson(
+        json: JSONObject,
+        defaultArtist: String,
+        fallbackThumb: String?,
+        limit: Int = 100,
+        albumTitle: String? = null,
+        albumBrowseId: String? = null
+    ): List<YtTrack> {
         val contentsRoot = json.optJSONObject("contents") ?: return emptyList()
         val sectionList = contentsRoot
             .optJSONObject("singleColumnBrowseResultsRenderer")
@@ -534,7 +842,7 @@ object YtMusic {
             ?: return emptyList()
 
         val sectionContents = sectionList.optJSONArray("contents") ?: return emptyList()
-        val result = ArrayList<YtTrack>(limit)
+        val result = ArrayList<YtTrack>(minOf(limit, 40))
 
         for (i in 0 until sectionContents.length()) {
             if (result.size >= limit) break
@@ -550,60 +858,71 @@ object YtMusic {
                 parseShelfTrack(
                     renderer = renderer,
                     defaultArtist = defaultArtist,
-                    fallbackThumb = fallbackThumb
+                    fallbackThumb = fallbackThumb,
+                    albumTitle = albumTitle,
+                    albumBrowseId = albumBrowseId
                 )?.let(result::add)
             }
         }
         return result
     }
 
-    /** Resuelve la ficha de un álbum en YT Music (carátula, artista, año, duración y pistas). */
+    /** Resuelve la ficha de un álbum o playlist en YT Music (carátula, artista, año, duración y pistas). */
     fun fetchAlbumDetail(
         albumTitle: String,
         artistName: String = "",
         trackTitle: String = "",
         browseId: String? = null,
-        fallbackThumb: String? = null
+        fallbackThumb: String? = null,
+        trackUrl: String? = null
     ): YtAlbumDetail {
         val cleanAlbum = albumTitle.takeUnless { it.equals("YouTube Music", ignoreCase = true) }.orEmpty().trim()
         val cleanArtistName = cleanArtist(artistName)
+        val targetVideoId = trackUrl?.let(::extractVideoId)
 
-        val resolvedId = (if (!browseId.isNullOrBlank() && browseId.startsWith("MPREb")) browseId else null)
-            ?: (if (cleanAlbum.isNotBlank()) findBrowseIdBySearch(
-                "$cleanAlbum $cleanArtistName".trim(),
-                params = "EgWKAQIYAWoKEAMQBBAJEAoQBQ%3D%3D",
-                prefix = "MPREb"
-            ) else null)
-            ?: (if (trackTitle.isNotBlank()) findAlbumBrowseIdFromSongSearch("$trackTitle $cleanArtistName".trim()) else null)
+        val resolvedId = (if (isCollectionBrowseId(browseId)) browseId else null)
+            ?: fetchTrackBrowseIds(trackUrl).second
+            ?: (if (cleanAlbum.isNotBlank()) findAlbumBrowseIdBySearch(cleanAlbum, cleanArtistName) else null)
+            ?: (if (trackTitle.isNotBlank()) findAlbumBrowseIdFromSongSearch(trackTitle, cleanArtistName, targetVideoId) else null)
             ?: return YtAlbumDetail(
-            title = cleanAlbum.ifBlank { trackTitle.ifBlank { "Álbum desconocido" } },
-            artist = cleanArtistName.ifBlank { "Artista desconocido" },
-            year = null,
-            trackCountText = null,
-            durationText = null,
-            thumbnail = fallbackThumb,
-            browseId = null,
-            tracks = emptyList()
-        )
+                title = cleanAlbum.ifBlank { trackTitle.ifBlank { "Álbum no disponible" } },
+                artist = cleanArtistName.ifBlank { "Artista desconocido" },
+                year = null,
+                trackCountText = null,
+                durationText = null,
+                thumbnail = fallbackThumb,
+                browseId = null,
+                tracks = emptyList()
+            )
 
+        val isPlaylist = !resolvedId.startsWith("MPREb")
         val json = postInnerTube("browse", JSONObject().put("browseId", resolvedId))
-        val header = json.optJSONObject("header")?.optJSONObject("musicDetailHeaderRenderer")
-            ?: json.optJSONObject("contents")
-                ?.optJSONObject("twoColumnBrowseResultsRenderer")
-                ?.optJSONArray("tabs")
-                ?.optJSONObject(0)
-                ?.optJSONObject("tabRenderer")
-                ?.optJSONObject("content")
-                ?.optJSONObject("sectionListRenderer")
-                ?.optJSONArray("contents")
-                ?.optJSONObject(0)
+
+        val headerRoot = json.optJSONObject("header")
+        val editableHeader = headerRoot?.optJSONObject("musicEditablePlaylistDetailHeaderRenderer")?.optJSONObject("header")
+        val twoColSection0 = json.optJSONObject("contents")
+            ?.optJSONObject("twoColumnBrowseResultsRenderer")
+            ?.optJSONArray("tabs")
+            ?.optJSONObject(0)
+            ?.optJSONObject("tabRenderer")
+            ?.optJSONObject("content")
+            ?.optJSONObject("sectionListRenderer")
+            ?.optJSONArray("contents")
+            ?.optJSONObject(0)
+
+        val header = headerRoot?.optJSONObject("musicDetailHeaderRenderer")
+            ?: editableHeader?.optJSONObject("musicDetailHeaderRenderer")
+            ?: editableHeader?.optJSONObject("musicResponsiveHeaderRenderer")
+            ?: twoColSection0?.optJSONObject("musicResponsiveHeaderRenderer")
+            ?: twoColSection0?.optJSONObject("musicEditablePlaylistDetailHeaderRenderer")
+                ?.optJSONObject("header")
                 ?.optJSONObject("musicResponsiveHeaderRenderer")
 
         val title = firstRunText(header?.optJSONObject("title")) ?: cleanAlbum.ifBlank { "Álbum" }
         val subtitleRuns = header?.optJSONObject("subtitle")?.optJSONArray("runs")
         val straplineRuns = header?.optJSONObject("straplineTextOne")?.optJSONArray("runs")
 
-        var parsedArtist = cleanArtistName
+        var parsedArtist = if (isPlaylist) "" else cleanArtistName
         var parsedYear: String? = null
         if (straplineRuns != null && straplineRuns.length() > 0) {
             parsedArtist = straplineRuns.optJSONObject(0)?.optString("text")?.takeIf { it.isNotBlank() } ?: parsedArtist
@@ -612,10 +931,7 @@ object YtMusic {
             for (i in 0 until subtitleRuns.length()) {
                 val txt = subtitleRuns.optJSONObject(i)?.optString("text")?.trim().orEmpty()
                 if (Regex("^\\d{4}$").matches(txt)) parsedYear = txt
-                else if (parsedArtist.isBlank() && txt.isNotBlank() && txt != "•" &&
-                    !txt.equals("Álbum", true) && !txt.equals("Album", true) &&
-                    !txt.equals("Single", true) && !txt.equals("Sencillo", true) && !txt.equals("EP", true)
-                ) {
+                else if (parsedArtist.isBlank() && txt.isNotBlank() && txt != "•" && !isMetadataNoise(txt)) {
                     parsedArtist = txt
                 }
             }
@@ -643,44 +959,18 @@ object YtMusic {
                     ?.optJSONArray("thumbnails")
         )?.let(::upgradeThumbnailUrl) ?: fallbackThumb
 
-        val tracks = mutableListOf<YtTrack>()
-        val shelfContents = json.optJSONObject("contents")
-            ?.optJSONObject("singleColumnBrowseResultsRenderer")
-            ?.optJSONArray("tabs")
-            ?.optJSONObject(0)
-            ?.optJSONObject("tabRenderer")
-            ?.optJSONObject("content")
-            ?.optJSONObject("sectionListRenderer")
-            ?.optJSONArray("contents")
-            ?.optJSONObject(0)
-            ?.optJSONObject("musicShelfRenderer")
-            ?.optJSONArray("contents")
-            ?: json.optJSONObject("contents")
-                ?.optJSONObject("twoColumnBrowseResultsRenderer")
-                ?.optJSONObject("secondaryContents")
-                ?.optJSONObject("sectionListRenderer")
-                ?.optJSONArray("contents")
-                ?.optJSONObject(0)
-                ?.optJSONObject("musicShelfRenderer")
-                ?.optJSONArray("contents")
-
-        if (shelfContents != null) {
-            for (i in 0 until shelfContents.length()) {
-                val renderer = shelfContents.optJSONObject(i)
-                    ?.optJSONObject("musicResponsiveListItemRenderer") ?: continue
-                parseShelfTrack(
-                    renderer = renderer,
-                    defaultArtist = parsedArtist.ifBlank { "Artista desconocido" },
-                    fallbackThumb = coverThumb,
-                    albumTitle = title,
-                    albumBrowseId = resolvedId
-                )?.let(tracks::add)
-            }
-        }
+        val tracks = extractTracksFromBrowseJson(
+            json = json,
+            defaultArtist = if (isPlaylist) "" else parsedArtist.ifBlank { "Artista desconocido" },
+            fallbackThumb = coverThumb,
+            limit = 100,
+            albumTitle = if (isPlaylist) null else title,
+            albumBrowseId = if (isPlaylist) null else resolvedId
+        )
 
         return YtAlbumDetail(
             title = title,
-            artist = parsedArtist.ifBlank { "Artista desconocido" },
+            artist = parsedArtist.ifBlank { cleanArtistName.ifBlank { "YouTube Music" } },
             year = parsedYear,
             trackCountText = trackCountText ?: if (tracks.isNotEmpty()) "${tracks.size} canciones" else null,
             durationText = durationText,
@@ -690,42 +980,60 @@ object YtMusic {
         )
     }
 
-    private fun findBrowseIdBySearch(query: String, params: String, prefix: String): String? {
-        if (query.isBlank()) return null
-        val json = postInnerTube("search", JSONObject().apply {
-            put("query", query)
-            put("params", params)
-        })
-        val sections = json.optJSONObject("contents")
-            ?.optJSONObject("tabbedSearchResultsRenderer")
-            ?.optJSONArray("tabs")
-            ?.optJSONObject(0)
-            ?.optJSONObject("tabRenderer")
-            ?.optJSONObject("content")
-            ?.optJSONObject("sectionListRenderer")
-            ?.optJSONArray("contents") ?: return null
-
-        for (i in 0 until sections.length()) {
-            val items = sections.optJSONObject(i)
-                ?.optJSONObject("musicShelfRenderer")
+    private fun findArtistBrowseIdBySearch(artistName: String): String? {
+        if (artistName.isBlank()) return null
+        val candidates = buildList {
+            add(artistName.trim())
+            val primary = artistName.split(Regex("\\s*(?:,|&|\\by\\b|\\bfeat\\.?\\b|\\bft\\.?\\b|\\bx\\b)\\s*", RegexOption.IGNORE_CASE))
+                .firstOrNull()?.trim().orEmpty()
+            if (primary.isNotBlank() && !primary.equals(artistName.trim(), ignoreCase = true)) {
+                add(primary)
+            }
+        }
+        for (query in candidates) {
+            val json = postInnerTube("search", JSONObject().apply {
+                put("query", query)
+                put("params", "EgWKAQIgAWoKEAMQBBAJEAoQBQ==")
+            })
+            val sections = json.optJSONObject("contents")
+                ?.optJSONObject("tabbedSearchResultsRenderer")
+                ?.optJSONArray("tabs")
+                ?.optJSONObject(0)
+                ?.optJSONObject("tabRenderer")
+                ?.optJSONObject("content")
+                ?.optJSONObject("sectionListRenderer")
                 ?.optJSONArray("contents") ?: continue
-            for (j in 0 until items.length()) {
-                val id = items.optJSONObject(j)
-                    ?.optJSONObject("musicResponsiveListItemRenderer")
-                    ?.optJSONObject("navigationEndpoint")
-                    ?.optJSONObject("browseEndpoint")
-                    ?.optString("browseId")
-                if (!id.isNullOrBlank() && id.startsWith(prefix)) return id
+
+            for (i in 0 until sections.length()) {
+                val items = sections.optJSONObject(i)
+                    ?.optJSONObject("musicShelfRenderer")
+                    ?.optJSONArray("contents") ?: continue
+                for (j in 0 until items.length()) {
+                    val renderer = items.optJSONObject(j)
+                        ?.optJSONObject("musicResponsiveListItemRenderer") ?: continue
+                    val id = renderer.optJSONObject("navigationEndpoint")
+                        ?.optJSONObject("browseEndpoint")
+                        ?.optString("browseId")
+                        ?.takeIf { it.startsWith("UC") } ?: continue
+                    val foundName = firstRunText(
+                        renderer.optJSONArray("flexColumns")
+                            ?.optJSONObject(0)
+                            ?.optJSONObject("musicResponsiveListItemFlexColumnRenderer")
+                            ?.optJSONObject("text")
+                    ).orEmpty()
+                    if (matchesText(foundName, query)) return id
+                }
             }
         }
         return null
     }
 
-    private fun findAlbumBrowseIdFromSongSearch(query: String): String? {
-        if (query.isBlank()) return null
+    private fun findAlbumBrowseIdBySearch(albumTitle: String, artistName: String): String? {
+        if (albumTitle.isBlank()) return null
+        val query = "$albumTitle $artistName".trim()
         val json = postInnerTube("search", JSONObject().apply {
             put("query", query)
-            put("params", "EgWKAQIIAWoKEAMQBBAJEAoQBQ%3D%3D")
+            put("params", "EgWKAQIYAWoKEAMQBBAJEAoQBQ==")
         })
         val sections = json.optJSONObject("contents")
             ?.optJSONObject("tabbedSearchResultsRenderer")
@@ -741,25 +1049,105 @@ object YtMusic {
                 ?.optJSONObject("musicShelfRenderer")
                 ?.optJSONArray("contents") ?: continue
             for (j in 0 until items.length()) {
-                val flexCols = items.optJSONObject(j)
-                    ?.optJSONObject("musicResponsiveListItemRenderer")
-                    ?.optJSONArray("flexColumns") ?: continue
-                for (c in 0 until flexCols.length()) {
-                    val runs = flexCols.optJSONObject(c)
+                val renderer = items.optJSONObject(j)
+                    ?.optJSONObject("musicResponsiveListItemRenderer") ?: continue
+                val id = renderer.optJSONObject("navigationEndpoint")
+                    ?.optJSONObject("browseEndpoint")
+                    ?.optString("browseId")
+                    ?.takeIf { it.startsWith("MPREb") } ?: continue
+                val flexCols = renderer.optJSONArray("flexColumns") ?: continue
+                val foundTitle = firstRunText(
+                    flexCols.optJSONObject(0)
                         ?.optJSONObject("musicResponsiveListItemFlexColumnRenderer")
                         ?.optJSONObject("text")
-                        ?.optJSONArray("runs") ?: continue
-                    for (r in 0 until runs.length()) {
-                        val browseId = runs.optJSONObject(r)
-                            ?.optJSONObject("navigationEndpoint")
-                            ?.optJSONObject("browseEndpoint")
-                            ?.optString("browseId")
-                        if (!browseId.isNullOrBlank() && browseId.startsWith("MPREb")) return browseId
+                ).orEmpty()
+                if (!matchesText(foundTitle, albumTitle)) continue
+
+                if (artistName.isNotBlank()) {
+                    val col1Text = buildString {
+                        val runs = flexCols.optJSONObject(1)
+                            ?.optJSONObject("musicResponsiveListItemFlexColumnRenderer")
+                            ?.optJSONObject("text")
+                            ?.optJSONArray("runs")
+                        if (runs != null) {
+                            for (r in 0 until runs.length()) {
+                                append(runs.optJSONObject(r)?.optString("text").orEmpty())
+                            }
+                        }
                     }
+                    if (!matchesText(col1Text, artistName)) continue
                 }
+                return id
             }
         }
         return null
+    }
+
+    private fun findAlbumBrowseIdFromSongSearch(
+        trackTitle: String,
+        artistName: String,
+        targetVideoId: String? = null
+    ): String? {
+        val query = "$trackTitle $artistName".trim()
+        if (query.isBlank()) return null
+        val json = postInnerTube("search", JSONObject().apply {
+            put("query", query)
+            put("params", "EgWKAQIIAWoKEAMQBBAJEAoQBQ==")
+        })
+        val sections = json.optJSONObject("contents")
+            ?.optJSONObject("tabbedSearchResultsRenderer")
+            ?.optJSONArray("tabs")
+            ?.optJSONObject(0)
+            ?.optJSONObject("tabRenderer")
+            ?.optJSONObject("content")
+            ?.optJSONObject("sectionListRenderer")
+            ?.optJSONArray("contents") ?: return null
+
+        var fallbackMatchId: String? = null
+        for (i in 0 until sections.length()) {
+            val items = sections.optJSONObject(i)
+                ?.optJSONObject("musicShelfRenderer")
+                ?.optJSONArray("contents") ?: continue
+            for (j in 0 until items.length()) {
+                val renderer = items.optJSONObject(j)
+                    ?.optJSONObject("musicResponsiveListItemRenderer") ?: continue
+                val vid = renderer.optJSONObject("playlistItemData")?.optString("videoId").orEmpty()
+                val flexCols = renderer.optJSONArray("flexColumns") ?: continue
+                val foundTitle = firstRunText(
+                    flexCols.optJSONObject(0)
+                        ?.optJSONObject("musicResponsiveListItemFlexColumnRenderer")
+                        ?.optJSONObject("text")
+                ).orEmpty()
+
+                var foundAlbumId: String? = null
+                val col1Builder = StringBuilder()
+                val runs = flexCols.optJSONObject(1)
+                    ?.optJSONObject("musicResponsiveListItemFlexColumnRenderer")
+                    ?.optJSONObject("text")
+                    ?.optJSONArray("runs")
+                if (runs != null) {
+                    for (r in 0 until runs.length()) {
+                        val run = runs.optJSONObject(r) ?: continue
+                        col1Builder.append(run.optString("text"))
+                        val bId = run.optJSONObject("navigationEndpoint")
+                            ?.optJSONObject("browseEndpoint")
+                            ?.optString("browseId").orEmpty()
+                        if (foundAlbumId == null && bId.startsWith("MPREb")) foundAlbumId = bId
+                    }
+                }
+                if (foundAlbumId == null) continue
+
+                if (!targetVideoId.isNullOrBlank() && vid == targetVideoId) {
+                    return foundAlbumId
+                }
+                if (fallbackMatchId == null && matchesText(foundTitle, trackTitle) &&
+                    (artistName.isBlank() || matchesText(col1Builder.toString(), artistName))
+                ) {
+                    fallbackMatchId = foundAlbumId
+                }
+            }
+        }
+        return fallbackMatchId
     }
 
     private fun parseShelfTrack(
@@ -769,7 +1157,19 @@ object YtMusic {
         albumTitle: String? = null,
         albumBrowseId: String? = null
     ): YtTrack? {
+        val flexCols = renderer.optJSONArray("flexColumns") ?: return null
+        val col0Text = flexCols.optJSONObject(0)
+            ?.optJSONObject("musicResponsiveListItemFlexColumnRenderer")
+            ?.optJSONObject("text")
+        val rawTitle = firstRunText(col0Text) ?: return null
+
         val videoId = renderer.optJSONObject("playlistItemData")?.optString("videoId")?.takeIf { it.isNotBlank() }
+            ?: col0Text?.optJSONArray("runs")
+                ?.optJSONObject(0)
+                ?.optJSONObject("navigationEndpoint")
+                ?.optJSONObject("watchEndpoint")
+                ?.optString("videoId")
+                ?.takeIf { it.isNotBlank() }
             ?: renderer.optJSONObject("overlay")
                 ?.optJSONObject("musicItemThumbnailOverlayRenderer")
                 ?.optJSONObject("content")
@@ -778,16 +1178,14 @@ object YtMusic {
                 ?.optJSONObject("watchEndpoint")
                 ?.optString("videoId")
                 ?.takeIf { it.isNotBlank() }
+            ?: renderer.optJSONObject("navigationEndpoint")
+                ?.optJSONObject("watchEndpoint")
+                ?.optString("videoId")
+                ?.takeIf { it.isNotBlank() }
             ?: return null
 
-        val flexCols = renderer.optJSONArray("flexColumns") ?: return null
-        val rawTitle = firstRunText(
-            flexCols.optJSONObject(0)
-                ?.optJSONObject("musicResponsiveListItemFlexColumnRenderer")
-                ?.optJSONObject("text")
-        ) ?: return null
-
-        var artist = defaultArtist
+        val artists = mutableListOf<String>()
+        var firstArtistId: String? = null
         var parsedAlbum = albumTitle
         var parsedAlbumId = albumBrowseId
         var durationSec = 0L
@@ -800,18 +1198,25 @@ object YtMusic {
             for (r in 0 until col1Runs.length()) {
                 val run = col1Runs.optJSONObject(r) ?: continue
                 val txt = run.optString("text").trim()
-                if (txt.isBlank() || txt == "•") continue
+                if (txt.isBlank() || txt == "•" || txt == "," || txt == "&" || txt.equals("y", ignoreCase = true) || isMetadataNoise(txt)) continue
                 val bId = run.optJSONObject("navigationEndpoint")
                     ?.optJSONObject("browseEndpoint")
                     ?.optString("browseId").orEmpty()
                 when {
-                    bId.startsWith("UC") -> artist = cleanArtist(txt)
-                    bId.startsWith("MPREb") -> {
+                    bId.startsWith("UC") -> {
+                        val cleaned = cleanArtist(txt)
+                        if (cleaned.isNotBlank() && cleaned !in artists) artists.add(cleaned)
+                        if (firstArtistId == null) firstArtistId = bId
+                    }
+                    bId.startsWith("MPREb") || bId.startsWith("OLAK5uy_") -> {
                         parsedAlbum = txt
                         parsedAlbumId = bId
                     }
                     Regex("^\\d+:\\d{2}(:\\d{2})?$").matches(txt) -> durationSec = parseDurationSec(txt)
-                    artist.isBlank() -> artist = cleanArtist(txt)
+                    parsedAlbum == null -> {
+                        val cleaned = cleanArtist(txt)
+                        if (cleaned.isNotBlank() && cleaned !in artists) artists.add(cleaned)
+                    }
                 }
             }
         }
@@ -833,7 +1238,16 @@ object YtMusic {
         )?.let(::upgradeThumbnailUrl) ?: fallbackThumb
 
         val url = "https://music.youtube.com/watch?v=$videoId"
-        val finalArtist = artist.ifBlank { "Artista desconocido" }
+        val titleArtistFallback = YoutubeTitleCleaner.parseFileName(rawTitle).cleanArtist
+            .takeIf { it.isNotBlank() && it != "Artista desconocido" }
+
+        val finalArtist = when {
+            artists.isNotEmpty() -> artists.joinToString(", ")
+            defaultArtist.isNotBlank() -> cleanArtist(defaultArtist)
+            !titleArtistFallback.isNullOrBlank() -> cleanArtist(titleArtistFallback)
+            else -> "Artista desconocido"
+        }
+
         return YtTrack(
             url = url,
             title = cleanTitle(rawTitle, finalArtist),
@@ -841,10 +1255,10 @@ object YtMusic {
             durationSec = durationSec,
             thumbnail = thumb,
             album = parsedAlbum,
-            albumBrowseId = parsedAlbumId
+            albumBrowseId = parsedAlbumId,
+            artistBrowseId = firstArtistId
         )
     }
-
     private fun parseCarouselRelease(twoRow: JSONObject): YtItem? {
         val browseId = twoRow.optJSONObject("navigationEndpoint")
             ?.optJSONObject("browseEndpoint")
@@ -931,5 +1345,395 @@ object YtMusic {
         }
 
         internal const val USER_AGENT_STRING = "Mozilla/5.0 (Windows NT 10.0; rv:128.0) Gecko/20100101 Firefox/128.0"
+    }
+
+    suspend fun getSearchSuggestions(query: String): List<String> = withContext(Dispatchers.IO){
+        if (query.isBlank()) return@withContext emptyList()
+        try {
+            val response = postInnerTube("music/get_search_suggestions", JSONObject().put("input", query))
+            val contents = response
+                .optJSONArray("contents")
+                ?.optJSONObject(0)
+                ?.optJSONObject("searchSuggestionsSectionRenderer")
+                ?.optJSONArray("contents") ?: return@withContext emptyList()
+
+            buildList {
+                for (i in 0 until contents.length()){
+                    val runs = contents.optJSONObject(i)
+                        ?.optJSONObject("searchSuggestionRenderer")
+                        ?.optJSONObject("suggestion")
+                        ?.optJSONArray("runs") ?: continue
+
+                    val text = buildString {
+                        for (j in 0 until runs.length()){
+                            append(runs.optJSONObject(j)?.optString("text").orEmpty())
+                        }
+                    }.trim()
+
+                    if (text.isNotEmpty()) add(text)
+                    if (size >= 6) break
+                }
+            }
+        }catch (_: Exception){
+            emptyList()
+        }
+    }
+
+    suspend fun searchAll(query: String): YtSearchResponse = withContext(Dispatchers.IO) {
+        val cleanQuery = query.trim()
+        if (cleanQuery.isEmpty()) return@withContext YtSearchResponse()
+
+        var firstError: Throwable? = null
+
+        suspend fun queryInnerTube(params: String? = null): JSONObject? {
+            return runCatching {
+                val body = JSONObject().put("query", cleanQuery)
+                if (!params.isNullOrBlank()) body.put("params", params)
+                postInnerTube("search", body)
+            }.onFailure { if (firstError == null) firstError = it }.getOrNull()
+        }
+
+        val (mainJson, songsJson, albumsJson, playlistsJson, artistsJson) = coroutineScope {
+            val mainDef = async { queryInnerTube() }
+            val songsDef = async { queryInnerTube("EgWKAQIIAWoKEAMQBBAJEAoQBQ==") }
+            val albumsDef = async { queryInnerTube("EgWKAQIYAWoKEAMQBBAJEAoQBQ==") }
+            val playlistsDef = async { queryInnerTube("EgeKAQQoAEABagoQAxAEEAkQChAF") }
+            val artistsDef = async { queryInnerTube("EgWKAQIgAWoKEAMQBBAJEAoQBQ==") }
+            listOf(
+                mainDef.await(),
+                songsDef.await(),
+                albumsDef.await(),
+                playlistsDef.await(),
+                artistsDef.await()
+            )
+        }
+
+        if (mainJson == null && songsJson == null && albumsJson == null && playlistsJson == null && artistsJson == null) {
+            firstError?.let { throw it }
+        }
+
+        var topResult: YtTopResult? = null
+        val tracks = mutableListOf<YtTrack>()
+        val albums = mutableListOf<YtTopResult.Album>()
+        val playlists = mutableListOf<YtTopResult.Playlist>()
+        val artists = mutableListOf<YtTopResult.Artist>()
+        val seenVideoIds = HashSet<String>()
+        val seenBrowseIds = HashSet<String>()
+
+        fun mergeResponse(part: YtSearchResponse, allowTopResult: Boolean) {
+           val tr = part.topResult
+            if (allowTopResult && topResult == null && tr != null) {
+                topResult = tr
+                when (tr) {
+                    is YtTopResult.Artist -> seenBrowseIds.add(tr.browseId)
+                    is YtTopResult.Album -> seenBrowseIds.add(tr.browseId)
+                    is YtTopResult.Playlist -> seenBrowseIds.add(tr.browseId)
+                }
+            }
+            for (t in part.tracks) {
+                val vid = extractVideoId(t.url) ?: continue
+                if (seenVideoIds.add(vid)) tracks.add(t)
+            }
+            for (a in part.albums) {
+                if (seenBrowseIds.add(a.browseId)) albums.add(a)
+            }
+            for (p in part.playlists) {
+                if (seenBrowseIds.add(p.browseId)) playlists.add(p)
+            }
+            for (ar in part.artists) {
+                if (seenBrowseIds.add(ar.browseId)) artists.add(ar)
+            }
+        }
+
+        mainJson?.let { mergeResponse(parseFullSearchResponse(it), allowTopResult = true) }
+        songsJson?.let { mergeResponse(parseFullSearchResponse(it), allowTopResult = false) }
+        albumsJson?.let { mergeResponse(parseFullSearchResponse(it), allowTopResult = false) }
+        playlistsJson?.let { mergeResponse(parseFullSearchResponse(it), allowTopResult = false) }
+        artistsJson?.let { mergeResponse(parseFullSearchResponse(it), allowTopResult = false) }
+
+        if (tracks.isEmpty() && topResult == null && albums.isEmpty() && playlists.isEmpty() && artists.isEmpty()) {
+            return@withContext YtSearchResponse(tracks = search(cleanQuery))
+        }
+
+        YtSearchResponse(
+            topResult = topResult,
+            tracks = tracks,
+            albums = albums,
+            playlists = playlists,
+            artists = artists
+        )
+    }
+
+    private fun parseFullSearchResponse(json: JSONObject): YtSearchResponse {
+        val sections = json.optJSONObject("contents")
+            ?.optJSONObject("tabbedSearchResultsRenderer")
+            ?.optJSONArray("tabs")
+            ?.optJSONObject(0)
+            ?.optJSONObject("tabRenderer")
+            ?.optJSONObject("content")
+            ?.optJSONObject("sectionListRenderer")
+            ?.optJSONArray("contents") ?: return YtSearchResponse()
+
+        var topResult: YtTopResult? = null
+        val tracks = mutableListOf<YtTrack>()
+        val albums = mutableListOf<YtTopResult.Album>()
+        val playlists = mutableListOf<YtTopResult.Playlist>()
+        val artists = mutableListOf<YtTopResult.Artist>()
+        val seenVideoIds = HashSet<String>()
+        val seenBrowseIds = HashSet<String>()
+
+        fun addTrack(track: YtTrack?) {
+            if (track == null) return
+            val vid = extractVideoId(track.url) ?: return
+            if (!seenVideoIds.add(vid)) return
+            if (UGC_FILTER.any { track.title.lowercase().contains(it) }) return
+            if (isBlocked(track.url, track.artist, videoId = vid)) return
+            tracks.add(track)
+        }
+
+        for (i in 0 until sections.length()) {
+            val sec = sections.optJSONObject(i) ?: continue
+
+            sec.optJSONObject("musicCardShelfRenderer")?.let { card ->
+                var cardArtistContext = ""
+                if (topResult == null) {
+                    val parsedTop = parseCardShelfTopResult(card)
+                    topResult = parsedTop
+                    when (parsedTop) {
+                        is YtTopResult.Artist -> {
+                            seenBrowseIds.add(parsedTop.browseId)
+                            cardArtistContext = parsedTop.name
+                        }
+                        is YtTopResult.Album -> {
+                            seenBrowseIds.add(parsedTop.browseId)
+                            cardArtistContext = parsedTop.artist
+                        }
+                        is YtTopResult.Playlist -> {
+                            seenBrowseIds.add(parsedTop.browseId)
+                        }
+                        null -> {
+                            val cardTrack = parseCardShelfTrack(card)
+                            addTrack(cardTrack)
+                            cardArtistContext = cardTrack?.artist.orEmpty()
+                        }
+                    }
+                }
+                val cardItems = card.optJSONArray("contents")
+                if (cardItems != null) {
+                    for (j in 0 until cardItems.length()) {
+                        val r = cardItems.optJSONObject(j)
+                            ?.optJSONObject("musicResponsiveListItemRenderer") ?: continue
+                        addTrack(parseShelfTrack(r, defaultArtist = cardArtistContext, fallbackThumb = null))
+                    }
+                }
+            }
+
+            sec.optJSONObject("musicShelfRenderer")?.let { shelf ->
+                val items = shelf.optJSONArray("contents") ?: return@let
+                for (j in 0 until items.length()) {
+                    val renderer = items.optJSONObject(j)
+                        ?.optJSONObject("musicResponsiveListItemRenderer") ?: continue
+
+                    val track = parseShelfTrack(renderer, defaultArtist = "", fallbackThumb = null)
+                    if (track != null) {
+                        addTrack(track)
+                        continue
+                    }
+
+                    when (val entity = parseShelfBrowseEntity(renderer)) {
+                        is YtTopResult.Artist -> {
+                            if (!isBlocked("", entity.name) && seenBrowseIds.add(entity.browseId)) {
+                                artists.add(entity)
+                            }
+                        }
+                        is YtTopResult.Album -> {
+                            if (!isBlocked("", entity.artist) && seenBrowseIds.add(entity.browseId)) {
+                                albums.add(entity)
+                            }
+                        }
+                        is YtTopResult.Playlist -> {
+                            if (seenBrowseIds.add(entity.browseId)) {
+                                playlists.add(entity)
+                            }
+                        }
+                        null -> Unit
+                    }
+                }
+            }
+        }
+
+        return YtSearchResponse(
+            topResult = topResult,
+            tracks = tracks,
+            albums = albums,
+            playlists = playlists,
+            artists = artists
+        )
+    }
+
+    private fun parseCardShelfTopResult(card: JSONObject): YtTopResult? {
+        val titleRun = card.optJSONObject("title")?.optJSONArray("runs")?.optJSONObject(0)
+            ?: card.optJSONObject("header")
+                ?.optJSONObject("musicCardShelfHeaderBasicRenderer")
+                ?.optJSONObject("title")
+                ?.optJSONArray("runs")
+                ?.optJSONObject(0)
+        val rawTitle = titleRun?.optString("text")?.takeIf { it.isNotBlank() } ?: return null
+        val nav = titleRun.optJSONObject("navigationEndpoint") ?: card.optJSONObject("onTap")
+        val browseId = nav?.optJSONObject("browseEndpoint")?.optString("browseId")?.takeIf { it.isNotBlank() }
+            ?: return null
+
+        val thumb = bestThumbnailUrl(
+            card.optJSONObject("thumbnail")
+                ?.optJSONObject("musicThumbnailRenderer")
+                ?.optJSONObject("thumbnail")
+                ?.optJSONArray("thumbnails")
+        )?.let(::upgradeThumbnailUrl).orEmpty()
+
+        val subRuns = card.optJSONObject("subtitle")?.optJSONArray("runs")
+
+        return when {
+            browseId.startsWith("UC") -> {
+                val subtitle = buildString {
+                    if (subRuns != null) {
+                        for (i in 0 until subRuns.length()) {
+                            append(subRuns.optJSONObject(i)?.optString("text").orEmpty())
+                        }
+                    }
+                }.trim().ifBlank { "Artista" }
+                YtTopResult.Artist(
+                    browseId = browseId,
+                    name = cleanArtist(rawTitle),
+                    subtitle = subtitle,
+                    thumbnail = thumb
+                )
+            }
+            browseId.startsWith("MPREb") || browseId.startsWith("OLAK5uy_") -> {
+                var artist = ""
+                var year = ""
+                if (subRuns != null) {
+                    for (i in 0 until subRuns.length()) {
+                        val txt = subRuns.optJSONObject(i)?.optString("text")?.trim().orEmpty()
+                        if (txt.isBlank() || txt == "•" || txt == "," || txt == "&" || isMetadataNoise(txt)) continue
+                        if (Regex("^\\d{4}$").matches(txt)) {
+                            year = txt
+                        } else if (artist.isBlank()) {
+                            artist = cleanArtist(txt)
+                        }
+                    }
+                }
+                YtTopResult.Album(
+                    browseId = browseId,
+                    title = rawTitle,
+                    artist = artist.ifBlank { "Artista desconocido" },
+                    year = year,
+                    thumbnail = thumb
+                )
+            }
+            browseId.startsWith("VL") || browseId.startsWith("PL") || browseId.startsWith("RDCLAK") -> {
+                val subtitle = buildString {
+                    if (subRuns != null) {
+                        for (i in 0 until subRuns.length()) {
+                            append(subRuns.optJSONObject(i)?.optString("text").orEmpty())
+                        }
+                    }
+                }.trim().ifBlank { "Playlist" }
+                YtTopResult.Playlist(
+                    browseId = browseId,
+                    title = rawTitle,
+                    subtitle = subtitle,
+                    thumbnail = thumb
+                )
+            }
+            else -> null
+        }
+    }
+
+    private fun parseShelfBrowseEntity(renderer: JSONObject): YtTopResult? {
+        val flexCols = renderer.optJSONArray("flexColumns") ?: return null
+        val col0Text = flexCols.optJSONObject(0)
+            ?.optJSONObject("musicResponsiveListItemFlexColumnRenderer")
+            ?.optJSONObject("text")
+        val title = firstRunText(col0Text) ?: return null
+
+        val browseId = renderer.optJSONObject("navigationEndpoint")
+            ?.optJSONObject("browseEndpoint")
+            ?.optString("browseId")
+            ?.takeIf { it.isNotBlank() }
+            ?: col0Text?.optJSONArray("runs")
+                ?.optJSONObject(0)
+                ?.optJSONObject("navigationEndpoint")
+                ?.optJSONObject("browseEndpoint")
+                ?.optString("browseId")
+                ?.takeIf { it.isNotBlank() }
+            ?: return null
+
+        val thumb = bestThumbnailUrl(
+            renderer.optJSONObject("thumbnail")
+                ?.optJSONObject("musicThumbnailRenderer")
+                ?.optJSONObject("thumbnail")
+                ?.optJSONArray("thumbnails")
+        )?.let(::upgradeThumbnailUrl).orEmpty()
+
+        val col1Runs = flexCols.optJSONObject(1)
+            ?.optJSONObject("musicResponsiveListItemFlexColumnRenderer")
+            ?.optJSONObject("text")
+            ?.optJSONArray("runs")
+
+        return when {
+            browseId.startsWith("UC") -> {
+                val subtitle = buildString {
+                    if (col1Runs != null) {
+                        for (i in 0 until col1Runs.length()) {
+                            append(col1Runs.optJSONObject(i)?.optString("text").orEmpty())
+                        }
+                    }
+                }.trim().ifBlank { "Artista" }
+                YtTopResult.Artist(
+                    browseId = browseId,
+                    name = cleanArtist(title),
+                    subtitle = subtitle,
+                    thumbnail = thumb
+                )
+            }
+            browseId.startsWith("MPREb") || browseId.startsWith("OLAK5uy_") -> {
+                var artist = ""
+                var year = ""
+                if (col1Runs != null) {
+                    for (i in 0 until col1Runs.length()) {
+                        val txt = col1Runs.optJSONObject(i)?.optString("text")?.trim().orEmpty()
+                        if (txt.isBlank() || txt == "•" || txt == "," || txt == "&" || isMetadataNoise(txt)) continue
+                        if (Regex("^\\d{4}$").matches(txt)) {
+                            year = txt
+                        } else if (artist.isBlank()) {
+                            artist = cleanArtist(txt)
+                        }
+                    }
+                }
+                YtTopResult.Album(
+                    browseId = browseId,
+                    title = title,
+                    artist = artist.ifBlank { "Artista desconocido" },
+                    year = year,
+                    thumbnail = thumb
+                )
+            }
+            browseId.startsWith("VL") || browseId.startsWith("PL") || browseId.startsWith("RDCLAK") -> {
+                val subtitle = buildString {
+                    if (col1Runs != null) {
+                        for (i in 0 until col1Runs.length()) {
+                            append(col1Runs.optJSONObject(i)?.optString("text").orEmpty())
+                        }
+                    }
+                }.trim().ifBlank { "Playlist" }
+                YtTopResult.Playlist(
+                    browseId = browseId,
+                    title = title,
+                    subtitle = subtitle,
+                    thumbnail = thumb
+                )
+            }
+            else -> null
+        }
     }
 }

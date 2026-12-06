@@ -40,8 +40,9 @@ class YtHomeTest {
         assertEquals("Artista dos", songs[1].track?.artist)   // el "Canción" del subtítulo no es el artista
         assertEquals("https://i/t.jpg", songs[1].thumbnail)
         val albums = f.shelves[1].items
-        assertEquals(1, albums.size)                            // un perfil de artista (UC…) no se abre como lista
+        assertEquals(2, albums.size)                            // un perfil de artista (UC…) no se abre como lista
         assertNull(albums[0].track); assertEquals("MPREb_xyz", albums[0].browseId)
+        assertNull(albums[1].track); assertEquals("UCxyz", albums[1].browseId)
     }
 
     @Test fun jsonRotoDaInicioVacio() { val f = YtHome.parse("<html>"); assertNotNull(f); assertEquals(0, f.shelves.size) }

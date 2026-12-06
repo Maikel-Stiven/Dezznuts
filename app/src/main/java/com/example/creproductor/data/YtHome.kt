@@ -115,7 +115,7 @@ object YtHome {
             val track = YtTrack("https://music.youtube.com/watch?v=$videoId", title, artistOf(subtitle), 0L, thumb)
             return YtItem(title, subtitle, thumb, track, null)
         }
-        val browseId = nav?.optJSONObject("browseEndpoint")?.optString("browseId")?.takeIf { it.startsWith("MPRE") || it.startsWith("VL") }
+        val browseId = nav?.optJSONObject("browseEndpoint")?.optString("browseId")?.takeIf { it.startsWith("MPRE") || it.startsWith("VL") || it.startsWith("OLAK5uy_") || it.startsWith("RDCLAK") || it.startsWith("UC") }
         return browseId?.let { YtItem(title, subtitle, thumb, null, it) }
     }
 

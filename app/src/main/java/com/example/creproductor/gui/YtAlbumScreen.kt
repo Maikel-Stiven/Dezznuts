@@ -78,8 +78,9 @@ fun YtAlbumScreen(
                     albumTitle = resolvedAlbumTitle,
                     artistName = parsedArtist,
                     trackTitle = parsedTrack,
-                    browseId = item.browseId,
-                    fallbackThumb = item.thumbnail
+                    browseId = item.browseId ?: track?.albumBrowseId,
+                    fallbackThumb = item.thumbnail,
+                    trackUrl = track?.url
                 )
             }
         }

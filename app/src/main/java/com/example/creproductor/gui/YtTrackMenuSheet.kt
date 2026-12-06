@@ -132,7 +132,7 @@ fun YtTrackMenuSheet(
             }
 
             val validArtist = track.artist.trim()
-            if (validArtist.isNotEmpty() && !validArtist.equals("Artista desconcido", ignoreCase = true)){
+            if (validArtist.isNotEmpty() && !validArtist.equals("Artista desconocido", ignoreCase = true)){
                 ListItem(
                     headlineContent = {Text(tr("Ir al artista"))},
                     leadingContent = {Icon(Icons.Default.Person, contentDescription = null)},

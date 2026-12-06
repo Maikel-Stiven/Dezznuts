@@ -57,6 +57,7 @@ import androidx.compose.material3.rememberDrawerState
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.runtime.mutableStateListOf
+import com.example.creproductor.data.isYoutube
 
 /** Pantalla principal (pestañas + menú hamburguesa, como en la maqueta) o la búsqueda que se abre desde la lupa. */
 enum class AppSection { HOME, SEARCH, SETTINGS }
@@ -140,9 +141,23 @@ fun MainScreen(
         when (request) {
             is NavRequest.Album -> open(Detail.Album(request.name, albumSongs(request.name)))
             is NavRequest.Artist -> open(Detail.Artist(request.name, songs.filter { it.artist == request.name }))
+
             is NavRequest.YtAlbum -> {
                 stack.clear()
                 if (section != AppSection.HOME) onSectionChange(AppSection.HOME)
+                val activeYtTrack = currentSong?.takeIf {
+                    it.isYoutube && (request.trackTitle.isBlank() || it.title.equals(request.trackTitle, ignoreCase = true))
+                }?.let { s ->
+                    com.example.creproductor.data.YtTrack(
+                        url = s.contentUri.toString(),
+                        title = s.title,
+                        artist = s.artist,
+                        durationSec = s.duration / 1000L,
+                        thumbnail = s.albumArtUri?.toString(),
+                        album = request.albumTitle.takeIf { it.isNotBlank() },
+                        albumBrowseId =  request.browseId
+                    )
+                }
                 pendingYtItem = com.example.creproductor.data.YtItem(
                     title = request.albumTitle.ifBlank { request.trackTitle },
                     subtitle = listOfNotNull(
@@ -150,7 +165,7 @@ fun MainScreen(
                         request.trackTitle.takeIf { it.isNotBlank() }
                     ).joinToString ( " • " ),
                     thumbnail = request.thumbnail,
-                    track = null,
+                    track = activeYtTrack,
                     browseId = request.browseId ?: "FEmusic_album"
                 )
                 val ytPage = AppTab.entries.indexOf(AppTab.YT)
@@ -161,11 +176,22 @@ fun MainScreen(
             is NavRequest.YtArtist ->{
                 stack.clear()
                 if (section != AppSection.HOME) onSectionChange(AppSection.HOME)
+                val activeYtTrack = currentSong?.takeIf {
+                    it.isYoutube} ?.let { s ->
+                    com.example.creproductor.data.YtTrack(
+                        url = s.contentUri.toString(),
+                        title = s.title,
+                        artist = s.artist,
+                        durationSec = s.duration / 1000L,
+                        thumbnail = s.albumArtUri?.toString(),
+                        artistBrowseId =  request.browseId
+                    )
+                }
                 pendingYtItem = com.example.creproductor.data.YtItem(
                     title = request.artistName,
                     subtitle = com.example.creproductor.i18n.I18n.tr(viewModel.getApplication(), "Artista"),
                     thumbnail = request.thumbnail,
-                    track = null,
+                    track = activeYtTrack,
                     browseId = request.browseId ?: "FEmusic_artist"
                 )
                 val ytPage = AppTab.entries.indexOf(AppTab.YT)

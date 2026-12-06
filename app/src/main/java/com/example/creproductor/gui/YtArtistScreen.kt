@@ -70,14 +70,15 @@ fun YtArtistScreen(
     onOpenItem: (YtItem) -> Unit,
     onTrackOptionsClick: (YtTrack) -> Unit
 ) {
-    val state by produceState<Result<YtArtistDetail>?>(null, item.title, item.browseId) {
+    val state by produceState<Result<YtArtistDetail>?>(null, item.title, item.browseId, item.track?.url) {
         value = null
         value = withContext(Dispatchers.IO) {
             runCatching {
                 YtMusic.fetchArtistDetail(
                     artistName = item.title,
-                    browseId = item.browseId,
-                    fallbackThumb = item.thumbnail
+                    browseId = item.browseId ?: item.track?.artistBrowseId,
+                    fallbackThumb = item.thumbnail,
+                    trackUrl = item.track?.url
                 )
             }
         }
