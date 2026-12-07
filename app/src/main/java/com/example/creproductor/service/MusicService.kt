@@ -1,13 +1,16 @@
 // Clase del servicio de música en segundo plano
 // y cancelarlo sin que genere consumo en el dispositivo
 
-
 package com.example.creproductor.service
 
+import android.annotation.SuppressLint
 import android.app.PendingIntent
+import android.appwidget.AppWidgetManager
+import android.content.ComponentName
+import android.content.ContentUris
 import android.content.Intent
-import android.content.pm.ApplicationInfo
 import android.content.SharedPreferences
+import android.content.pm.ApplicationInfo
 import android.media.AudioDeviceCallback
 import android.media.AudioDeviceInfo
 import android.media.AudioFormat
@@ -18,48 +21,71 @@ import android.os.Bundle
 import android.os.Handler
 import android.os.Looper
 import android.os.SystemClock
+import android.provider.MediaStore
 import android.util.Log
 import androidx.annotation.OptIn
-import androidx.media3.common.AudioAttributes
+import androidx.core.content.edit
 import androidx.glance.appwidget.updateAll
-import kotlinx.coroutines.launch
+import androidx.media3.common.AudioAttributes
 import androidx.media3.common.C
 import androidx.media3.common.ForwardingPlayer
 import androidx.media3.common.MediaItem
 import androidx.media3.common.Metadata
+import androidx.media3.common.PlaybackException
 import androidx.media3.common.Player
 import androidx.media3.common.Tracks
 import androidx.media3.common.util.UnstableApi
 import androidx.media3.exoplayer.DefaultLoadControl
+import androidx.media3.exoplayer.ExoPlayer
 import androidx.media3.exoplayer.analytics.AnalyticsListener
 import androidx.media3.exoplayer.audio.AudioSink
-import androidx.media3.exoplayer.ExoPlayer
+import androidx.media3.exoplayer.source.DefaultMediaSourceFactory
+import androidx.media3.exoplayer.source.ShuffleOrder
 import androidx.media3.extractor.metadata.id3.TextInformationFrame
 import androidx.media3.extractor.metadata.vorbis.VorbisComment
 import androidx.media3.session.CommandButton
-import androidx.media3.session.MediaSession
 import androidx.media3.session.LibraryResult
 import androidx.media3.session.MediaLibraryService
+import androidx.media3.session.MediaSession
 import androidx.media3.session.SessionCommand
+import androidx.media3.session.SessionError
 import androidx.media3.session.SessionResult
-import com.example.creproductor.R
 import com.example.creproductor.MainActivity
+import com.example.creproductor.R
 import com.example.creproductor.data.AudioQuality
 import com.example.creproductor.data.BitPerfect
-import com.example.creproductor.data.MixerFormat
 import com.example.creproductor.data.EqBands
 import com.example.creproductor.data.Fade
 import com.example.creproductor.data.HiFiAudio
-import com.example.creproductor.data.Visualizer
+import com.example.creproductor.data.MixerFormat
 import com.example.creproductor.data.OutputClass
 import com.example.creproductor.data.OutputProfiles
 import com.example.creproductor.data.ProfileSettings
 import com.example.creproductor.data.ReplayGain
+import com.example.creproductor.data.Visualizer
+import com.example.creproductor.data.YtAudioCache
+import com.example.creproductor.i18n.I18n
+import com.example.creproductor.widget.DezzWidget
+import com.example.creproductor.widget.DezzWidgetReceiver
+import com.google.common.collect.ImmutableList
 import com.google.common.util.concurrent.Futures
 import com.google.common.util.concurrent.ListenableFuture
+import com.google.common.util.concurrent.MoreExecutors
+import java.util.concurrent.Executors
+import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.SupervisorJob
+import kotlinx.coroutines.launch
+import androidx.media3.common.MimeTypes
+import androidx.media3.exoplayer.drm.DrmSessionManagerProvider
+import androidx.media3.exoplayer.hls.HlsMediaSource
+import androidx.media3.exoplayer.source.MediaSource
+import androidx.media3.exoplayer.upstream.LoadErrorHandlingPolicy
+import com.example.creproductor.data.YtMusic
+import androidx.media3.exoplayer.trackselection.DefaultTrackSelector
 
-@OptIn(UnstableApi :: class)
-class MusicService : MediaLibraryService(){
+@OptIn(UnstableApi::class)
+class MusicService : MediaLibraryService() {
     private var mediaSession: MediaLibrarySession? = null
     private var isFavorite = false
 
@@ -122,7 +148,9 @@ class MusicService : MediaLibraryService(){
             HiFiAudio.KEY_BITPERFECT -> applyBitPerfect()
             HiFiAudio.KEY_PROFILES -> {
                 // Al activarlos, los ajustes de ahora pasan a ser los de la salida actual.
-                if (HiFiAudio.isProfilesEnabled(this)) prefs.edit().putString(HiFiAudio.KEY_PROFILE_ACTIVE, currentOutputClass().name).apply()
+                if (HiFiAudio.isProfilesEnabled(this)) {
+                    prefs.edit { putString(HiFiAudio.KEY_PROFILE_ACTIVE, currentOutputClass().name) }
+                }
             }
         }
     }
@@ -148,16 +176,17 @@ class MusicService : MediaLibraryService(){
         val now = currentOutputClass()
         val before = prefs.getString(HiFiAudio.KEY_PROFILE_ACTIVE, null)?.let { runCatching { OutputClass.valueOf(it) }.getOrNull() }
         if (before == now) return
-        val edit = prefs.edit()
-        if (before != null) edit.putString(HiFiAudio.KEY_PROFILE_PREFIX + before.name, liveSettings().encode())
-        ProfileSettings.decode(prefs.getString(HiFiAudio.KEY_PROFILE_PREFIX + now.name, null))?.let {
-            edit.putBoolean(HiFiAudio.KEY_REPLAYGAIN, it.replayGain)
-                .putString(HiFiAudio.KEY_RG_MODE, if (it.replayGainAlbum) "album" else "track")
-                .putBoolean(HiFiAudio.KEY_RG_BOOST, it.replayGainBoost)
-                .putString(HiFiAudio.KEY_EQ_BANDS, it.eqBands)
-                .putBoolean(HiFiAudio.KEY_EQ_ENABLED, it.eqEnabled)
+        prefs.edit {
+            if (before != null) putString(HiFiAudio.KEY_PROFILE_PREFIX + before.name, liveSettings().encode())
+            ProfileSettings.decode(prefs.getString(HiFiAudio.KEY_PROFILE_PREFIX + now.name, null))?.let {
+                putBoolean(HiFiAudio.KEY_REPLAYGAIN, it.replayGain)
+                putString(HiFiAudio.KEY_RG_MODE, if (it.replayGainAlbum) "album" else "track")
+                putBoolean(HiFiAudio.KEY_RG_BOOST, it.replayGainBoost)
+                putString(HiFiAudio.KEY_EQ_BANDS, it.eqBands)
+                putBoolean(HiFiAudio.KEY_EQ_ENABLED, it.eqEnabled)
+            }
+            putString(HiFiAudio.KEY_PROFILE_ACTIVE, now.name)
         }
-        edit.putString(HiFiAudio.KEY_PROFILE_ACTIVE, now.name).apply()
     }
 
     private fun needsProcessor() =
@@ -168,7 +197,7 @@ class MusicService : MediaLibraryService(){
         override fun onAudioDevicesRemoved(removedDevices: Array<out AudioDeviceInfo>?) { applyPreferredDevice(); applyBitPerfect(); switchProfileIfNeeded() }
     }
 
-    companion object{
+    companion object {
         const val ACTION_FAVORITE = "ACTION_FAVORITE"
         const val ACTION_CLOSE = "ACTION_CLOSE"
 
@@ -188,8 +217,7 @@ class MusicService : MediaLibraryService(){
         const val KEY_SLEEP_END = "sleep_timer_end_ms"
     }
 
-
-    override fun onCreate(){
+    override fun onCreate() {
         super.onCreate()
 
         val player = buildPlayer()
@@ -201,7 +229,7 @@ class MusicService : MediaLibraryService(){
 
         updateNotificationLayout()
 
-        prefs.edit().putLong(KEY_SLEEP_END, 0L).apply()   // un temporizador no sobrevive a la muerte del servicio
+        prefs.edit { putLong(KEY_SLEEP_END, 0L) }   // un temporizador no sobrevive a la muerte del servicio
         prefs.registerOnSharedPreferenceChangeListener(hifiPrefsListener)
         audioManager.registerAudioDeviceCallback(deviceCallback, null)
         applyPreferredDevice()
@@ -247,8 +275,15 @@ class MusicService : MediaLibraryService(){
             spectrumTap = SpectrumTapProcessor(enabledAtBuild = spectrumActive)
         )
 
+        val trackSelector = DefaultTrackSelector(this).apply {
+            parameters = buildUponParameters()
+                .setTrackTypeDisabled(C.TRACK_TYPE_VIDEO, true)
+                .build()
+        }
+
         val player = ExoPlayer.Builder(this, renderersFactory)
-            .setMediaSourceFactory(androidx.media3.exoplayer.source.DefaultMediaSourceFactory(com.example.creproductor.data.YtAudioCache.dataSourceFactory(this)))
+            .setTrackSelector(trackSelector)
+            .setMediaSourceFactory(buildMediaSourceFactory())
             .setAudioAttributes(audioAttributes, true)
             .setHandleAudioBecomingNoisy(true)
             .setLoadControl(buildLoadControl())
@@ -263,6 +298,44 @@ class MusicService : MediaLibraryService(){
         }
 
         return player
+    }
+
+    private fun buildMediaSourceFactory(): MediaSource.Factory {
+        val dataSourceFactory = YtAudioCache.dataSourceFactory(this)
+        val defaultFactory = DefaultMediaSourceFactory(dataSourceFactory)
+        val hlsFactory = HlsMediaSource.Factory(dataSourceFactory)
+            .setAllowChunklessPreparation(true)
+
+        return object : MediaSource.Factory {
+            override fun setDrmSessionManagerProvider(
+                drmSessionManagerProvider: DrmSessionManagerProvider
+            ): MediaSource.Factory {
+                defaultFactory.setDrmSessionManagerProvider(drmSessionManagerProvider)
+                hlsFactory.setDrmSessionManagerProvider(drmSessionManagerProvider)
+                return this
+            }
+
+            override fun setLoadErrorHandlingPolicy(
+                loadErrorHandlingPolicy: LoadErrorHandlingPolicy
+            ): MediaSource.Factory {
+                defaultFactory.setLoadErrorHandlingPolicy(loadErrorHandlingPolicy)
+                hlsFactory.setLoadErrorHandlingPolicy(loadErrorHandlingPolicy)
+                return this
+            }
+
+            override fun getSupportedTypes(): IntArray = defaultFactory.supportedTypes
+
+            override fun createMediaSource(mediaItem: MediaItem): MediaSource {
+                val config = mediaItem.localConfiguration
+                val uriStr = config?.uri?.toString().orEmpty()
+                val isHls = config?.mimeType == MimeTypes.APPLICATION_M3U8 || YtMusic.isLiveUrl(uriStr)
+                return if (isHls) {
+                    hlsFactory.createMediaSource(mediaItem)
+                } else {
+                    defaultFactory.createMediaSource(mediaItem)
+                }
+            }
+        }
     }
 
     /**
@@ -294,24 +367,20 @@ class MusicService : MediaLibraryService(){
             .build()
     }
 
-    /**
-     * Al cambiar de canción hay que recalcular si el nuevo tema es favorito,
-     * para que el botón de la notificación muestre el estado correcto.
-     */
     /** Guarda qué suena y si está sonando, y refresca los widgets de pantalla de inicio (si hay alguno colocado). */
     private fun publishWidget(player: ExoPlayer) {
         val meta = player.currentMediaItem?.mediaMetadata
-        prefs.edit()
-            .putString("widget_title", meta?.title?.toString())
-            .putString("widget_artist", meta?.artist?.toString())
-            .putBoolean("widget_playing", player.isPlaying)
-            .apply()
-        val manager = android.appwidget.AppWidgetManager.getInstance(this)
-        if (manager.getAppWidgetIds(android.content.ComponentName(this, com.example.creproductor.widget.DezzWidgetReceiver::class.java)).isEmpty()) return
-        widgetScope.launch { com.example.creproductor.widget.DezzWidget().updateAll(this@MusicService) }
+        prefs.edit {
+            putString("widget_title", meta?.title?.toString())
+            putString("widget_artist", meta?.artist?.toString())
+            putBoolean("widget_playing", player.isPlaying)
+        }
+        val manager = AppWidgetManager.getInstance(this)
+        if (manager.getAppWidgetIds(ComponentName(this, DezzWidgetReceiver::class.java)).isEmpty()) return
+        widgetScope.launch { DezzWidget().updateAll(this@MusicService) }
     }
 
-    private val widgetScope = kotlinx.coroutines.CoroutineScope(kotlinx.coroutines.SupervisorJob() + kotlinx.coroutines.Dispatchers.Default)
+    private val widgetScope = CoroutineScope(SupervisorJob() + Dispatchers.Default)
 
     private fun attachPlayerListener(player: ExoPlayer) {
         // "Al final de la canción": el reproductor ya se pausó solo; se limpia el estado del temporizador.
@@ -319,7 +388,30 @@ class MusicService : MediaLibraryService(){
             override fun onPlayWhenReadyChanged(playWhenReady: Boolean, reason: Int) {
                 if (!playWhenReady && reason == Player.PLAY_WHEN_READY_CHANGE_REASON_END_OF_MEDIA_ITEM) {
                     player.pauseAtEndOfMediaItems = false
-                    prefs.edit().putLong(KEY_SLEEP_END, 0L).apply()
+                    prefs.edit { putLong(KEY_SLEEP_END, 0L) }
+                }
+            }
+
+            override fun onPlayerError(error: PlaybackException) {
+                if (error.errorCode == PlaybackException.ERROR_CODE_BEHIND_LIVE_WINDOW) {
+                    player.seekToDefaultPosition()
+                    player.prepare()
+                    return
+                }
+                val currentItem = player.currentMediaItem
+                val uriStr = currentItem?.localConfiguration?.uri?.toString().orEmpty()
+                val isParsingError = error.errorCode == PlaybackException.ERROR_CODE_PARSING_CONTAINER_UNSUPPORTED ||
+                        error.errorCode == PlaybackException.ERROR_CODE_PARSING_CONTAINER_MALFORMED
+                if (isParsingError && currentItem != null &&
+                    currentItem.localConfiguration?.mimeType != MimeTypes.APPLICATION_M3U8 &&
+                    YtMusic.isLiveUrl(uriStr)
+                ) {
+                    val hlsItem = currentItem.buildUpon()
+                        .setMimeType(MimeTypes.APPLICATION_M3U8)
+                        .build()
+                    player.setMediaItem(hlsItem, /* resetPosition= */ false)
+                    player.prepare()
+                    player.play()
                 }
             }
         })
@@ -337,14 +429,14 @@ class MusicService : MediaLibraryService(){
                     // Solo si el AudioTrack abierto coincide con el formato de mezcla bit-perfect elegido.
                     bitPerfect = bitPerfectFormat?.let {
                         it.sampleRate == audioTrackConfig.sampleRate &&
-                            it.bits == AudioQuality.bitsOfPcmEncoding(audioTrackConfig.encoding) &&
-                            it.isFloat == (audioTrackConfig.encoding == C.ENCODING_PCM_FLOAT)
+                                it.bits == AudioQuality.bitsOfPcmEncoding(audioTrackConfig.encoding) &&
+                                it.isFloat == (audioTrackConfig.encoding == C.ENCODING_PCM_FLOAT)
                     } == true
                 )
                 // Se crea un AudioTrack por pista: solo se escribe (y se avisa a la interfaz) si la ruta cambió.
                 if (route != lastRoute) {
                     lastRoute = route
-                    prefs.edit().putString(HiFiAudio.KEY_REAL_ROUTE, route).apply()
+                    prefs.edit { putString(HiFiAudio.KEY_REAL_ROUTE, route) }
                 }
             }
         })
@@ -371,7 +463,6 @@ class MusicService : MediaLibraryService(){
                 readReplayGain(tracks)
                 applyVolume()
             }
-
         })
     }
 
@@ -442,8 +533,9 @@ class MusicService : MediaLibraryService(){
             return
         }
         val now = SystemClock.elapsedRealtime()
+        val isLive = player.isCurrentMediaItemLive
         val pos = player.currentPosition
-        val dur = player.duration.takeIf { it != C.TIME_UNSET && it > 0 } ?: -1L
+        val dur = if (isLive) -1L else (player.duration.takeIf { it != C.TIME_UNSET && it > 0 } ?: -1L)
         val sinceResume = if (player.isPlaying) now - resumeAt else Long.MAX_VALUE
         val sincePause = if (pauseFadeStart >= 0) now - pauseFadeStart else -1L
 
@@ -482,7 +574,7 @@ class MusicService : MediaLibraryService(){
 
     private val sleepTimerTick = Runnable {
         mediaSession?.player?.pause()   // pasa por FadingPlayer: pausa con fundido
-        prefs.edit().putLong(KEY_SLEEP_END, 0L).apply()
+        prefs.edit { putLong(KEY_SLEEP_END, 0L) }
     }
 
     /** Programa (o cancela) el apagado. Vive en el servicio, así sigue aunque la pantalla se cierre. */
@@ -491,11 +583,11 @@ class MusicService : MediaLibraryService(){
         exoPlayer?.pauseAtEndOfMediaItems = minutes == SLEEP_END_OF_TRACK
         when {
             minutes > 0 -> {
-                prefs.edit().putLong(KEY_SLEEP_END, System.currentTimeMillis() + minutes * 60_000L).apply()
+                prefs.edit { putLong(KEY_SLEEP_END, System.currentTimeMillis() + minutes * 60_000L) }
                 handler.postDelayed(sleepTimerTick, minutes * 60_000L)
             }
-            minutes == SLEEP_END_OF_TRACK -> prefs.edit().putLong(KEY_SLEEP_END, -1L).apply()
-            else -> prefs.edit().putLong(KEY_SLEEP_END, 0L).apply()
+            minutes == SLEEP_END_OF_TRACK -> prefs.edit { putLong(KEY_SLEEP_END, -1L) }
+            else -> prefs.edit { putLong(KEY_SLEEP_END, 0L) }
         }
     }
 
@@ -513,7 +605,8 @@ class MusicService : MediaLibraryService(){
     /** DAC USB conectado (o `null`). */
     private fun usbDevice(): AudioDeviceInfo? =
         audioManager.getDevices(AudioManager.GET_DEVICES_OUTPUTS).firstOrNull {
-            it.type == AudioDeviceInfo.TYPE_USB_DEVICE || it.type == AudioDeviceInfo.TYPE_USB_HEADSET
+            it.type == AudioDeviceInfo.TYPE_USB_DEVICE ||
+                    (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O && it.type == AudioDeviceInfo.TYPE_USB_HEADSET)
         }
 
     /** Con "preferir DAC USB" activo, dirige la salida al DAC USB conectado; si no, vuelve al automático. */
@@ -536,6 +629,7 @@ class MusicService : MediaLibraryService(){
      * procede (función apagada, sin DAC, EQ/offload activos, el DAC no ofrece ese formato), vuelve al modo normal.
      * Solo llama al sistema cuando el resultado cambia.
      */
+    @SuppressLint("MissingPermission")
     private fun applyBitPerfect() {
         if (Build.VERSION.SDK_INT < Build.VERSION_CODES.UPSIDE_DOWN_CAKE) return
         // Apagado (lo habitual): sin consultar dispositivos al sistema en cada cambio de pista.
@@ -557,7 +651,8 @@ class MusicService : MediaLibraryService(){
             }
             if (target == bitPerfectFormat && usb?.id == bitPerfectDevice?.id) return
             clearBitPerfect()
-            if (usb != null && chosen != null && audioManager.setPreferredMixerAttributes(mediaAttrs, usb, chosen!!)) {
+            val attr = chosen
+            if (usb != null && attr != null && audioManager.setPreferredMixerAttributes(mediaAttrs, usb, attr)) {
                 bitPerfectFormat = target
                 bitPerfectDevice = usb
             }
@@ -569,6 +664,7 @@ class MusicService : MediaLibraryService(){
     }
 
     /** Devuelve el DAC al modo normal si había un formato bit-perfect aplicado. */
+    @SuppressLint("MissingPermission")
     private fun clearBitPerfect() {
         val device = bitPerfectDevice ?: return
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.UPSIDE_DOWN_CAKE) {
@@ -597,7 +693,7 @@ class MusicService : MediaLibraryService(){
 
         val mediaItems = (0 until oldPlayer.mediaItemCount).map { oldPlayer.getMediaItemAt(it) }
         val index = oldPlayer.currentMediaItemIndex
-        val positionMs = oldPlayer.currentPosition
+        val positionMs = if (oldPlayer.isCurrentMediaItemLive) C.TIME_UNSET else oldPlayer.currentPosition
         val wasPlaying = oldPlayer.playWhenReady
         val repeatMode = oldPlayer.repeatMode
         val shuffleMode = oldPlayer.shuffleModeEnabled
@@ -644,7 +740,7 @@ class MusicService : MediaLibraryService(){
             true
         }
 
-        prefs.edit().putStringSet("fav_ids", favIds).apply()
+        prefs.edit { putStringSet("fav_ids", favIds) }
         isFavorite = nowFavorite
         updateNotificationLayout()
         return nowFavorite
@@ -655,21 +751,20 @@ class MusicService : MediaLibraryService(){
      * (fuente de verdad) y aplica el icono correspondiente al botón "Favorito".
      */
     private fun updateNotificationLayout() {
-
         val currentId = mediaSession?.player?.currentMediaItem?.mediaId
         isFavorite = currentId != null && prefs.getStringSet("fav_ids", emptySet())?.contains(currentId) == true
 
-        val favoriteButton = CommandButton.Builder()
-            .setDisplayName(com.example.creproductor.i18n.I18n.tr(this, "Favorito"))
-            .setIconResId(
+        val favoriteButton = CommandButton.Builder(CommandButton.ICON_UNDEFINED)
+            .setDisplayName(I18n.tr(this, "Favorito"))
+            .setCustomIconResId(
                 if (isFavorite) R.drawable.ic_corazon_filled
                 else R.drawable.ic_corazon_outline
             )
             .setSessionCommand(SessionCommand(ACTION_FAVORITE, Bundle.EMPTY))
             .build()
 
-        val closeButton = CommandButton.Builder()
-            .setDisplayName(com.example.creproductor.i18n.I18n.tr(this, "Cerrar"))
+        val closeButton = CommandButton.Builder(CommandButton.ICON_UNDEFINED)
+            .setDisplayName(I18n.tr(this, "Cerrar"))
             .setCustomIconResId(R.drawable.ic_cerrar)
             .setSessionCommand(SessionCommand(ACTION_CLOSE, Bundle.EMPTY))
             .build()
@@ -678,7 +773,7 @@ class MusicService : MediaLibraryService(){
     }
 
     override fun onGetSession(controllerInfo: MediaSession.ControllerInfo): MediaLibrarySession? {
-            return mediaSession
+        return mediaSession
     }
 
     /**
@@ -695,57 +790,52 @@ class MusicService : MediaLibraryService(){
         if (order.size != timeline.windowCount) return
         order.remove(index)
         order.add((order.indexOf(exo.currentMediaItemIndex) + 1).coerceAtLeast(0), index)
-        exo.setShuffleOrder(androidx.media3.exoplayer.source.ShuffleOrder.DefaultShuffleOrder(order.toIntArray(), System.nanoTime()))
+        exo.shuffleOrder = ShuffleOrder.DefaultShuffleOrder(order.toIntArray(), System.nanoTime())
     }
 
-    override fun onTaskRemoved(rootIntent: Intent?){
+    override fun onTaskRemoved(rootIntent: Intent?) {
         val player = mediaSession?.player
-        if (player != null) {
-            // Evento que sí llega al deslizar la app fuera de recientes: aquí se guarda la posición.
-            // commit() a propósito: es una sola escritura y debe quedar en disco antes de que el
-            // sistema pueda matar el proceso; no está en un camino caliente.
-            player.currentMediaItem?.mediaId?.toLongOrNull()?.let { id ->
-                val position = if (player.playbackState == Player.STATE_ENDED) 0L else player.currentPosition
-                prefs.edit()
-                    .putLong("last_position_ms", position)
-                    .putLong("last_song_id", id)
-                    .commit()
+        player?.currentMediaItem?.mediaId?.toLongOrNull()?.let { id ->
+            val position = if (player.playbackState == Player.STATE_ENDED || player.isCurrentMediaItemLive) 0L else player.currentPosition
+            prefs.edit(commit = true) {
+                putLong("last_position_ms", position)
+                putLong("last_song_id", id)
             }
         }
-        if (player != null && !player.playWhenReady){
+        if (player != null && !player.playWhenReady) {
             stopSelf()
         }
     }
 
-    override fun  onDestroy(){
-    handler.removeCallbacksAndMessages(null)
-    clearBitPerfect()
-    prefs.unregisterOnSharedPreferenceChangeListener(hifiPrefsListener)
-    audioManager.unregisterAudioDeviceCallback(deviceCallback)
-    mediaSession?.run {
-        player.release()
-        release()
-    }
-    mediaSession = null
-    super.onDestroy()
+    override fun onDestroy() {
+        handler.removeCallbacksAndMessages(null)
+        clearBitPerfect()
+        prefs.unregisterOnSharedPreferenceChangeListener(hifiPrefsListener)
+        audioManager.unregisterAudioDeviceCallback(deviceCallback)
+        mediaSession?.run {
+            player.release()
+            release()
+        }
+        mediaSession = null
+        super.onDestroy()
     }
 
-    private val libraryExecutor = com.google.common.util.concurrent.MoreExecutors.listeningDecorator(java.util.concurrent.Executors.newSingleThreadExecutor())
+    private val libraryExecutor = MoreExecutors.listeningDecorator(Executors.newSingleThreadExecutor())
 
     private inner class CustomMediaSessionCallback : MediaLibrarySession.Callback {
         // ---- Navegación (Android Auto, asistente, Wear) ----
         override fun onGetLibraryRoot(
-            session: MediaLibrarySession, browser: MediaSession.ControllerInfo, params: MediaLibraryService.LibraryParams?
+            session: MediaLibrarySession, browser: MediaSession.ControllerInfo, params: LibraryParams?
         ): ListenableFuture<LibraryResult<MediaItem>> =
             Futures.immediateFuture(LibraryResult.ofItem(LibraryBrowser.root(), params))
 
         override fun onGetChildren(
             session: MediaLibrarySession, browser: MediaSession.ControllerInfo, parentId: String,
-            page: Int, pageSize: Int, params: MediaLibraryService.LibraryParams?
-        ): ListenableFuture<LibraryResult<com.google.common.collect.ImmutableList<MediaItem>>> =
-            libraryExecutor.submit<LibraryResult<com.google.common.collect.ImmutableList<MediaItem>>> {
+            page: Int, pageSize: Int, params: LibraryParams?
+        ): ListenableFuture<LibraryResult<ImmutableList<MediaItem>>> =
+            libraryExecutor.submit<LibraryResult<ImmutableList<MediaItem>>> {
                 val all = LibraryBrowser.children(this@MusicService, parentId)
-                    ?: return@submit LibraryResult.ofError(LibraryResult.RESULT_ERROR_BAD_VALUE)
+                    ?: return@submit LibraryResult.ofError(SessionError.ERROR_BAD_VALUE)
                 val from = (page * pageSize).coerceAtMost(all.size)
                 LibraryResult.ofItemList(all.subList(from, (from + pageSize).coerceAtMost(all.size)), params)
             }
@@ -753,7 +843,7 @@ class MusicService : MediaLibraryService(){
         override fun onGetItem(session: MediaLibrarySession, browser: MediaSession.ControllerInfo, mediaId: String): ListenableFuture<LibraryResult<MediaItem>> =
             libraryExecutor.submit<LibraryResult<MediaItem>> {
                 LibraryBrowser.item(this@MusicService, mediaId)?.let { LibraryResult.ofItem(it, null) }
-                    ?: LibraryResult.ofError(LibraryResult.RESULT_ERROR_BAD_VALUE)
+                    ?: LibraryResult.ofError(SessionError.ERROR_BAD_VALUE)
             }
 
         /** Un cliente externo elige una pista solo por su `mediaId`: aquí se le pone la dirección reproducible. */
@@ -766,8 +856,7 @@ class MusicService : MediaLibraryService(){
         override fun onConnect(
             session: MediaSession,
             controller: MediaSession.ControllerInfo,
-        ): MediaSession.ConnectionResult{
-
+        ): MediaSession.ConnectionResult {
             val connectionResult = super.onConnect(session, controller)
 
             val sessionCommands = connectionResult.availableSessionCommands.buildUpon()
@@ -796,6 +885,7 @@ class MusicService : MediaLibraryService(){
          * reconstruye la última cola desde lo guardado (ids de MediaStore) sin abrir la interfaz.
          * Las pistas CUE tienen id negativo (no existen en MediaStore) y se omiten.
          */
+        @Deprecated("Deprecated in Java")
         override fun onPlaybackResumption(
             mediaSession: MediaSession,
             controller: MediaSession.ControllerInfo
@@ -806,7 +896,7 @@ class MusicService : MediaLibraryService(){
             if (ids.isEmpty()) return Futures.immediateFailedFuture(UnsupportedOperationException("Nada que reanudar"))
             val items = ids.map {
                 MediaItem.Builder().setMediaId(it.toString())
-                    .setUri(android.content.ContentUris.withAppendedId(android.provider.MediaStore.Audio.Media.EXTERNAL_CONTENT_URI, it))
+                    .setUri(ContentUris.withAppendedId(MediaStore.Audio.Media.EXTERNAL_CONTENT_URI, it))
                     .build()
             }
             val index = ids.indexOf(lastId).coerceAtLeast(0)
@@ -820,7 +910,7 @@ class MusicService : MediaLibraryService(){
             customCommand: SessionCommand,
             args: Bundle
         ): ListenableFuture<SessionResult> {
-            when (customCommand.customAction){
+            when (customCommand.customAction) {
                 ACTION_FAVORITE -> {
                     toggleCurrentFavorite()
                 }
@@ -837,5 +927,4 @@ class MusicService : MediaLibraryService(){
             return Futures.immediateFuture(SessionResult(SessionResult.RESULT_SUCCESS))
         }
     }
-
 }

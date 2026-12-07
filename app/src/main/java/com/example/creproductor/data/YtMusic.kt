@@ -14,11 +14,14 @@ import org.schabi.newpipe.extractor.exceptions.ReCaptchaException
 import org.schabi.newpipe.extractor.services.youtube.linkHandler.YoutubeSearchQueryHandlerFactory
 import org.schabi.newpipe.extractor.stream.StreamInfo
 import org.schabi.newpipe.extractor.stream.StreamInfoItem
+import org.schabi.newpipe.extractor.stream.StreamType
 import org.json.JSONArray
 import org.json.JSONObject
 import java.text.Normalizer
 import kotlinx.coroutines.async
 import kotlinx.coroutines.coroutineScope
+import java.util.concurrent.ConcurrentHashMap
+
 
 /** Una canción de YouTube Music tal como la devuelve la búsqueda. */
 data class YtTrack(
@@ -30,7 +33,8 @@ data class YtTrack(
     val album: String? = null,
     val albumBrowseId: String? = null,
     val artistBrowseId: String? = null,
-    val isVideo: Boolean = false
+    val isVideo: Boolean = false,
+    val isLive: Boolean = false
 )
 
 data class YtArtistDetail(
@@ -270,6 +274,7 @@ object YtMusic {
         var albumId: String? = null
         var durationSec = 0L
         var explicitVideoLabel = false
+        var isLive = false
 
         val subRuns = card.optJSONObject("subtitle")?.optJSONArray("runs")
         if (subRuns != null) {
@@ -278,6 +283,10 @@ object YtMusic {
                 val txt = run.optString("text").trim()
                 if (txt.equals("vídeo", ignoreCase = true) || txt.equals("video", ignoreCase = true)) {
                     explicitVideoLabel = true
+                    continue
+                }
+                if (isLiveLabel(txt)) {
+                    isLive = true
                     continue
                 }
                 if (txt.isBlank() || txt == "•" || txt == "," || txt == "&" || isMetadataNoise(txt)) continue
@@ -317,6 +326,7 @@ object YtMusic {
             else -> hasPanoramicThumbnail(rawThumbs) || isVideoThumbnailUrl(rawThumbUrl)
         }
 
+        if (isLive) liveVideoIds.add(videoId)
         val finalArtist = artists.joinToString(", ").ifBlank { "Artista desconocido" }
         return YtTrack(
             url = "https://music.youtube.com/watch?v=$videoId",
@@ -327,12 +337,45 @@ object YtMusic {
             album = albumTitle,
             albumBrowseId = albumId,
             artistBrowseId = firstArtistId,
-            isVideo = isVideo
+            isVideo = isVideo,
+            isLive = isLive
         )
+
     }
 
     /** Lo que sale de abrir una canción: el audio y las recomendadas de YouTube ("a continuación"). */
-    class Resolved(val audioUrl: String, val related: List<YtTrack>, val durationSec: Long = 0, val bitrate: Int = 0, val at: Long = System.currentTimeMillis())
+    class Resolved(
+        val audioUrl: String,
+        val related: List<YtTrack>,
+        val durationSec: Long = 0,
+        val bitrate: Int = 0,
+        val isLive: Boolean = false,
+        val at: Long = System.currentTimeMillis()
+    )
+
+    private val liveVideoIds = ConcurrentHashMap.newKeySet<String>()
+    private val liveStreamTokens = ConcurrentHashMap.newKeySet<String>()
+
+    fun isLiveUrl(url: String): Boolean {
+        val vid = extractVideoId(url)
+        if (vid != null && vid in liveVideoIds) return true
+        if (url.contains(".m3u8") ||
+            url.contains("yt_live_broadcast") ||
+            url.contains("manifest.googlevideo.com")
+        ) return true
+        return liveStreamTokens.any { token -> url.contains(token) }
+    }
+
+    private fun registerLiveStream(trackUrl: String, resolvedUrl: String) {
+        extractVideoId(trackUrl)?.let { liveVideoIds.add(it) }
+        Regex("(?:[?&]id=|/id/)([^/&]+)").find(resolvedUrl)?.groupValues?.getOrNull(1)
+            ?.takeIf { it.length >= 8 }
+            ?.let { liveStreamTokens.add(it) }
+    }
+    fun markLiveVideo(urlOrId: String) {
+        val vid = extractVideoId(urlOrId) ?: urlOrId.takeIf { it.length == 11 }
+        if (vid != null) liveVideoIds.add(vid)
+    }
 
     // Las direcciones de audio duran horas: volver a una canción ya abierta (o la siguiente, que se prepara antes de
     // que acabe la actual) no repite la ida y vuelta a YouTube, que es lo que más tarda.
@@ -344,51 +387,64 @@ object YtMusic {
 
     /** Audio + recomendadas en una sola petición. Caduca en unas horas. Bloquea: llamar fuera del hilo principal. */
     fun resolve(trackUrl: String, metered: Boolean = false, preferLength: Long? = null): Resolved = synchronized(locks.getOrPut(trackUrl) { Any() }) {
-        // Un cerrojo por canción: si la precarga de la búsqueda aún está en curso cuando la tocas, esperas a que termine
-        // en vez de pedirla dos veces; otras canciones no se bloquean entre sí.
         synchronized(cache) {
             cache[trackUrl]?.takeIf { System.currentTimeMillis() - it.at < TTL_MS }?.let { cached ->
-                return@synchronized Resolved (
+                return@synchronized Resolved(
                     audioUrl = cached.audioUrl,
                     related = cached.related.filterNot { isBlocked(it.url, it.artist) },
                     durationSec = cached.durationSec,
                     bitrate = cached.bitrate,
+                    isLive = cached.isLive,
                     at = cached.at
                 )
             }
         }
         init
         val info = StreamInfo.getInfo(ServiceList.YouTube, trackUrl)
-        // Wi-Fi: el de más bitrate. Datos móviles: el mejor hasta ~130 kbps (Opus 128/AAC 128 suenan casi igual y
-        // pesan la mitad que Opus 160). ExoPlayer reproduce tanto Opus/WebM como AAC/M4A.
-        val streams = info.audioStreams.filter { !it.content.isNullOrBlank() }
-        // Si ya hay un trozo en disco, la misma versión (mismo tamaño): mezclar dos codificaciones lo corrompería.
-        val best = (preferLength?.let { len -> streams.firstOrNull { clen(it.content) == len } })
-            ?: (if (metered) streams.filter { it.averageBitrate in 1..130 }.maxByOrNull { it.averageBitrate } else null)
-            ?: streams.maxByOrNull { it.averageBitrate } ?: throw IOException("Sin audio disponible")
-        val audio = best.content
+        val isLiveStream = info.streamType == StreamType.LIVE_STREAM ||
+                info.streamType == StreamType.AUDIO_LIVE_STREAM ||
+                (info.audioStreams.isEmpty() && !info.hlsUrl.isNullOrBlank())
+
+        val audio: String
+        val bitrate: Int
+        if (isLiveStream) {
+            val hls = info.hlsUrl?.takeIf { it.isNotBlank() } ?: throw IOException("Directo sin manifiesto HLS")
+            audio = hls
+            bitrate = 128
+            registerLiveStream(trackUrl, hls)
+        } else {
+            val streams = info.audioStreams.filter { !it.content.isNullOrBlank() }
+            val best = (preferLength?.let { len -> streams.firstOrNull { clen(it.content) == len } })
+                ?: (if (metered) streams.filter { it.averageBitrate in 1..130 }.maxByOrNull { it.averageBitrate } else null)
+                ?: streams.maxByOrNull { it.averageBitrate } ?: throw IOException("Sin audio disponible")
+            audio = best.content
+            bitrate = best.averageBitrate
+        }
+
         val related = info.relatedItems.filterIsInstance<StreamInfoItem>()
             .filter { item ->
                 val nameLower = item.name.lowercase()
                 val cleanArtistName = cleanArtist(item.uploaderName.orEmpty())
-                item.duration >= 1L && UGC_FILTER.none { nameLower.contains(it) } && !isBlocked(item.url, cleanArtistName)
+                val itemIsLive = item.streamType == StreamType.LIVE_STREAM || item.streamType == StreamType.AUDIO_LIVE_STREAM
+                (item.duration >= 1L || itemIsLive) && UGC_FILTER.none { nameLower.contains(it) } && !isBlocked(item.url, cleanArtistName)
             }
             .map { item ->
                 val cleanArtistName = cleanArtist(item.uploaderName.orEmpty())
                 val cleanTitleName = cleanTitle(item.name, cleanArtistName)
+                val itemIsLive = item.streamType == StreamType.LIVE_STREAM || item.streamType == StreamType.AUDIO_LIVE_STREAM
+                if (itemIsLive) extractVideoId(item.url)?.let { liveVideoIds.add(it) }
                 YtTrack(
                     url = item.url,
                     title = cleanTitleName,
                     artist = cleanArtistName.ifEmpty { "Artista desconocido" },
-                    durationSec = item.duration,
-                    thumbnail = item.thumbnails.maxByOrNull { t -> t.width }?.url?.let(::upgradeThumbnailUrl)
+                    durationSec = item.duration.coerceAtLeast(0L),
+                    thumbnail = item.thumbnails.maxByOrNull { t -> t.width }?.url?.let(::upgradeThumbnailUrl),
+                    isLive = itemIsLive
                 )
             }
-        // ponytail: el cerrojo por canción no se borra (quitarlo mientras otro hilo espera abría la puerta a pedirla dos
-        // veces); son unos bytes por canción abierta en la sesión.
-        Resolved(audio, related, info.duration, best.averageBitrate).also { synchronized(cache) { cache[trackUrl] = it } }
+        Resolved(audio, related, info.duration.coerceAtLeast(0L), bitrate, isLive = isLiveStream)
+            .also { synchronized(cache) { cache[trackUrl] = it } }
     }
-
     fun audioUrl(trackUrl: String): String = resolve(trackUrl).audioUrl
 
     internal fun clen(url: String) = Regex("[?&]clen=(\\d+)").find(url)?.groupValues?.get(1)?.toLongOrNull()
@@ -461,45 +517,76 @@ object YtMusic {
     fun extractVideoId(url: String): String? =
         VIDEO_ID_REGEX.find(url)?.groupValues?.get(1)
 
-    fun fetchRadioQueue(trackUrl: String, limit: Int = 49): List<YtTrack> {
+    fun fetchRadioQueue(
+        trackUrl: String,
+        limit: Int = 49,
+        fallbackQuery: String? = null
+    ): List<YtTrack> {
         val videoId = extractVideoId(trackUrl) ?: return emptyList()
-        val payload = JSONObject().apply {
-            put("context", JSONObject().put("client", JSONObject().apply {
-                put("clientName", "WEB_REMIX")
-                put("clientVersion", "1.20260101.01.00")
-                put("hl", "es")
-                put("gl", "CO")
-            }))
-            put("videoId", videoId)
-            put("playlistId", "RDAMVM$videoId")
-            put("isAudioOnly", true)
-        }.toString().toByteArray(Charsets.UTF_8)
 
-        val conn = (URL("https://music.youtube.com/youtubei/v1/next?prettyPrint=false")
-            .openConnection() as HttpURLConnection).apply {
-            connectTimeout = 10_000
-            readTimeout = 10_000
-            requestMethod = "POST"
-            doOutput = true
-            setRequestProperty("Content-Type", "application/json; charset=UTF-8")
-            setRequestProperty("User-Agent", Http.USER_AGENT_STRING)
-            setRequestProperty("Origin", "https://music.youtube.com")
-            setRequestProperty("Referer", "https://music.youtube.com/")
-            setRequestProperty("X-YouTube-Client-Name", "67")
-            setRequestProperty("X-YouTube-Client-Version", "1.20260101.01.00")
+        fun requestMix(playlistId: String): List<YtTrack> {
+            val payload = JSONObject().apply {
+                put("context", JSONObject().put("client", JSONObject().apply {
+                    put("clientName", "WEB_REMIX")
+                    put("clientVersion", "1.20260101.01.00")
+                    put("hl", "es")
+                    put("gl", "CO")
+                }))
+                put("videoId", videoId)
+                put("playlistId", playlistId)
+                put("isAudioOnly", true)
+            }.toString().toByteArray(Charsets.UTF_8)
+
+            val conn = (URL("https://music.youtube.com/youtubei/v1/next?prettyPrint=false")
+                .openConnection() as HttpURLConnection).apply {
+                connectTimeout = 10_000
+                readTimeout = 10_000
+                requestMethod = "POST"
+                doOutput = true
+                setRequestProperty("Content-Type", "application/json; charset=UTF-8")
+                setRequestProperty("User-Agent", Http.USER_AGENT_STRING)
+                setRequestProperty("Origin", "https://music.youtube.com")
+                setRequestProperty("Referer", "https://music.youtube.com/")
+                setRequestProperty("X-YouTube-Client-Name", "67")
+                setRequestProperty("X-YouTube-Client-Version", "1.20260101.01.00")
+            }
+
+            val rawJson = try {
+                conn.outputStream.use { it.write(payload) }
+                val code = conn.responseCode
+                if (code == 429) throw ReCaptchaException("YouTube pide verificación", conn.url.toString())
+                if (code !in 200..299) throw IOException("HTTP $code en next")
+                conn.inputStream.bufferedReader(Charsets.UTF_8).use { it.readText() }
+            } finally {
+                conn.disconnect()
+            }
+
+            return parseRadioContents(rawJson, excludeVideoId = videoId, limit = limit)
         }
 
-        val rawJson = try {
-            conn.outputStream.use { it.write(payload) }
-            val code = conn.responseCode
-            if (code == 429) throw ReCaptchaException("YouTube pide verificación", conn.url.toString())
-            if (code !in 200..299) throw IOException("HTTP $code en next")
-            conn.inputStream.bufferedReader(Charsets.UTF_8).use { it.readText() }
-        } finally {
-            conn.disconnect()
+        // 1. Mix oficial de YouTube Music
+        val primary = runCatching { requestMix("RDAMVM$videoId") }.getOrDefault(emptyList())
+        if (primary.isNotEmpty()) return primary
+
+        // 2. Mix estándar de YouTube (muy efectivo para directos musicales / radios 24/7)
+        val generalMix = runCatching { requestMix("RD$videoId") }.getOrDefault(emptyList())
+        if (generalMix.isNotEmpty()) return generalMix
+
+        // 3. Respaldo por búsqueda de canciones si el directo no tiene Mix asociado
+        val q = fallbackQuery?.trim().orEmpty()
+        if (q.isNotEmpty()) {
+            return runCatching {
+                val body = JSONObject()
+                    .put("query", q)
+                    .put("params", "EgWKAQIIAWoKEAMQBBAJEAoQBQ==") // Filtro: Canciones
+                parseFullSearchResponse(postInnerTube("search", body))
+                    .tracks
+                    .filter { !it.isLive && it.durationSec in 30L..1200L && extractVideoId(it.url) != videoId }
+                    .take(limit)
+            }.getOrDefault(emptyList())
         }
 
-        return  parseRadioContents(rawJson, excludeVideoId = videoId, limit = limit)
+        return emptyList()
     }
 
     private fun parseRadioContents(rawJson: String, excludeVideoId: String, limit: Int): List<YtTrack> {
@@ -636,6 +723,12 @@ object YtMusic {
             )
         ) return true
         return Regex("^\\d+([.,]\\d+)?\\s*[kmb]?\\s*(de\\s+)?(vistas|views|reproducciones|plays|suscriptores|subscribers|usuarios mensuales|oyentes mensuales|monthly listeners)$").matches(lower)
+    }
+
+    private fun isLiveLabel(txt: String): Boolean {
+        val lower = txt.lowercase().trim()
+        return lower == "en vivo" || lower == "live" || lower == "en directo" ||
+                Regex("^\\d+([.,]\\d+)?\\s*[kmb]?\\s*(de\\s+)?(viendo|watching|espectadores|spectators|usuarios viendo|personas viendo)$").matches(lower)
     }
 
     /** Obtiene (artistBrowseId, albumBrowseId) exactos de una canción consultando InnerTube `next`. */
@@ -1231,6 +1324,7 @@ object YtMusic {
         var parsedAlbumId = albumBrowseId
         var durationSec = 0L
         var explicitVideoLabel = false
+        var isLive = false
 
         val col1Runs = flexCols.optJSONObject(1)
             ?.optJSONObject("musicResponsiveListItemFlexColumnRenderer")
@@ -1242,6 +1336,10 @@ object YtMusic {
                 val txt = run.optString("text").trim()
                 if (txt.equals("vídeo", ignoreCase = true) || txt.equals("video", ignoreCase = true)) {
                     explicitVideoLabel = true
+                    continue
+                }
+                if (isLiveLabel(txt)) {
+                    isLive = true
                     continue
                 }
                 if (txt.isBlank() || txt == "•" || txt == "," || txt == "&" || txt.equals("y", ignoreCase = true) || isMetadataNoise(txt)) continue
@@ -1276,6 +1374,18 @@ object YtMusic {
             durationSec = parseDurationSec(fixedRuns?.optJSONObject(0)?.optString("text"))
         }
 
+        val badges = renderer.optJSONArray("badges")
+        if (badges != null) {
+            for (b in 0 until badges.length()) {
+                val badgeObj = badges.optJSONObject(b) ?: continue
+                if (badgeObj.has("liveBadgeRenderer")) isLive = true
+                val style = badgeObj.optJSONObject("musicInlineBadgeRenderer")
+                    ?.optJSONObject("icon")
+                    ?.optString("iconType").orEmpty()
+                if (style.contains("LIVE", ignoreCase = true)) isLive = true
+            }
+        }
+
         val rawThumbs = renderer.optJSONObject("thumbnail")
             ?.optJSONObject("musicThumbnailRenderer")
             ?.optJSONObject("thumbnail")
@@ -1298,9 +1408,10 @@ object YtMusic {
             artists.isNotEmpty() -> artists.joinToString(", ")
             defaultArtist.isNotBlank() -> cleanArtist(defaultArtist)
             !titleArtistFallback.isNullOrBlank() -> cleanArtist(titleArtistFallback)
-            else -> "Artista desconocido"
+            else -> if (isLive) "Radio en vivo" else "Artista desconocido"
         }
 
+        if (isLive) liveVideoIds.add(videoId)
         return YtTrack(
             url = url,
             title = cleanTitle(rawTitle, finalArtist),
@@ -1310,7 +1421,8 @@ object YtMusic {
             album = parsedAlbum,
             albumBrowseId = parsedAlbumId,
             artistBrowseId = firstArtistId,
-            isVideo = isVideo
+            isVideo = isVideo,
+            isLive = isLive
         )
     }
     private fun parseCarouselRelease(twoRow: JSONObject): YtItem? {

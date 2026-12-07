@@ -767,18 +767,37 @@ fun YtMusicScreen(
                                     items(shownTracks, key = { "yt_res_" + it.url }) { track ->
                                         ListItem(
                                             headlineContent = { Text(track.title, maxLines = 1, overflow = TextOverflow.Ellipsis) },
-                                            supportingContent = { Text(track.artist, maxLines = 1, overflow = TextOverflow.Ellipsis) },
-                                            leadingContent = {
-                                                val thumbModifier = if (track.isVideo){
-                                                    Modifier.width(85.dp).height(48.dp)
-                                                }else{
-                                                    Modifier.size(48.dp)
+                                            supportingContent = {
+                                                if (track.isLive) {
+                                                    Row(
+                                                        verticalAlignment = Alignment.CenterVertically,
+                                                        horizontalArrangement = Arrangement.spacedBy(6.dp)
+                                                    ) {
+                                                        Surface(
+                                                            color = MaterialTheme.colorScheme.errorContainer,
+                                                            shape = RoundedCornerShape(4.dp)
+                                                        ) {
+                                                            Text(
+                                                                text = tr("EN VIVO"),
+                                                                style = MaterialTheme.typography.labelSmall,
+                                                                fontWeight = FontWeight.Bold,
+                                                                color = MaterialTheme.colorScheme.onErrorContainer,
+                                                                maxLines = 1,
+                                                                modifier = Modifier.padding(horizontal = 5.dp, vertical = 1.dp)
+                                                            )
+                                                        }
+                                                        Text(track.artist, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                                                    }
+                                                } else {
+                                                    Text(track.artist, maxLines = 1, overflow = TextOverflow.Ellipsis)
                                                 }
+                                            },
+                                            leadingContent = {
                                                 AsyncImage(
                                                     model = track.thumbnail,
                                                     contentDescription = null,
                                                     contentScale = ContentScale.Crop,
-                                                    modifier = thumbModifier.clip(MaterialTheme.shapes.small)
+                                                    modifier = Modifier.size(48.dp).clip(MaterialTheme.shapes.small)
                                                 )
                                             },
                                             trailingContent = {

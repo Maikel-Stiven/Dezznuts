@@ -101,29 +101,95 @@ object YtHome {
     private fun toItem(entry: JSONObject): YtItem? {
         entry.optJSONObject("musicResponsiveListItemRenderer")?.let { r ->
             // La segunda columna del inicio trae "Artista • 476 M reproducciones": solo interesa el artista.
-            val t = (YtLibrary.toTrack(r) ?: return null).let { it.copy(artist = it.artist.substringBefore(" • ").trim()) }
-            return YtItem(t.title, t.artist, t.thumbnail, t, null)
+            val rawTrack = YtLibrary.toTrack(r) ?: return null
+            val parts = rawTrack.artist.split("•", "·").map { it.trim() }
+            val live = rawTrack.isLive || parts.any(::isLiveText) || hasLiveBadge(r)
+            if (live) YtMusic.markLiveVideo(rawTrack.url)
+            val cleanArtist = parts.firstOrNull { it.isNotBlank() && it.lowercase() !in KIND && !isLiveText(it) }
+                .orEmpty()
+                .ifBlank { if (live) "Radio en vivo" else "" }
+            val t = rawTrack.copy(
+                artist = cleanArtist,
+                durationSec = if (live) 0L else rawTrack.durationSec,
+                isLive = live
+            )
+            return YtItem(t.title, if (live && t.artist == "Radio en vivo") "En vivo" else t.artist, t.thumbnail, t, null)
         }
         val r = entry.optJSONObject("musicTwoRowItemRenderer") ?: return null
         val title = r.optJSONObject("title")?.optJSONArray("runs")?.optJSONObject(0)?.optString("text").orEmpty().ifBlank { return null }
-        val subtitle = r.optJSONObject("subtitle")?.optJSONArray("runs").objects().joinToString("") { it.optString("text") }
+        val subRuns = r.optJSONObject("subtitle")?.optJSONArray("runs").objects()
+        val subtitle = subRuns.joinToString("") { it.optString("text") }
         val thumbs = r.optJSONObject("thumbnailRenderer")?.optJSONObject("musicThumbnailRenderer")?.optJSONObject("thumbnail")?.optJSONArray("thumbnails")
-        val thumb = thumbs?.optJSONObject(thumbs.length() - 1)?.optString("url")
+        val rawThumb = thumbs?.optJSONObject(thumbs.length() - 1)?.optString("url")
+        val thumb = rawThumb?.let { YtMusic.upgradeThumbnailUrl(it) }
         val nav = r.optJSONObject("navigationEndpoint")
         val videoId = nav?.optJSONObject("watchEndpoint")?.optString("videoId")?.takeIf { it.isNotBlank() }
         if (videoId != null) {
-            val track = YtTrack("https://music.youtube.com/watch?v=$videoId", title, artistOf(subtitle), 0L, thumb)
+            val isLive = subRuns.any { isLiveText(it.optString("text")) } ||
+                    subtitle.split("•", "·").any(::isLiveText) ||
+                    hasLiveBadge(r)
+            if (isLive) YtMusic.markLiveVideo(videoId)
+            val isVideo = hasPanoramicThumb(thumbs) || YtMusic.isVideoThumbnailUrl(rawThumb) ||
+                    subtitle.split("•", "·").any { it.trim().equals("video", true) || it.trim().equals("vídeo", true) }
+            val artist = artistOf(subtitle).ifBlank { if (isLive) "Radio en vivo" else "" }
+            val track = YtTrack(
+                url = "https://music.youtube.com/watch?v=$videoId",
+                title = title,
+                artist = artist,
+                durationSec = 0L,
+                thumbnail = thumb,
+                isVideo = isVideo,
+                isLive = isLive
+            )
             return YtItem(title, subtitle, thumb, track, null)
         }
         val browseId = nav?.optJSONObject("browseEndpoint")?.optString("browseId")?.takeIf { it.startsWith("MPRE") || it.startsWith("VL") || it.startsWith("OLAK5uy_") || it.startsWith("RDCLAK") || it.startsWith("UC") }
         return browseId?.let { YtItem(title, subtitle, thumb, null, it) }
     }
 
-    private val KIND = setOf("canción", "cancion", "song", "video", "álbum", "album", "sencillo", "single", "ep", "lista", "playlist", "podcast", "episodio", "episode")
+    private val KIND = setOf("canción", "cancion", "song", "video", "vídeo", "álbum", "album", "sencillo", "single", "ep", "lista", "playlist", "podcast", "episodio", "episode")
 
-    /** "Canción • Artista • 1,2 M" → "Artista" (se salta la etiqueta del tipo). */
+    private fun isLiveText(raw: String): Boolean {
+        val lower = raw.trim().lowercase()
+        return lower == "en vivo" || lower == "live" || lower == "en directo" ||
+                Regex("^\\d+([.,]\\d+)?\\s*[kmb]?\\s*(de\\s+)?(viendo|watching|espectadores|spectators|usuarios viendo|personas viendo)$").matches(lower)
+    }
+
+    private fun hasLiveBadge(obj: JSONObject): Boolean {
+        val badges = obj.optJSONArray("badges") ?: obj.optJSONArray("subtitleBadges") ?: return false
+        for (i in 0 until badges.length()) {
+            val b = badges.optJSONObject(i) ?: continue
+            if (b.has("liveBadgeRenderer")) return true
+            val iconType = b.optJSONObject("musicInlineBadgeRenderer")
+                ?.optJSONObject("icon")
+                ?.optString("iconType").orEmpty()
+            if (iconType.contains("LIVE", ignoreCase = true)) return true
+        }
+        return false
+    }
+
+    private fun hasPanoramicThumb(thumbs: JSONArray?): Boolean {
+        if (thumbs == null || thumbs.length() == 0) return false
+        var bestW = 0
+        var bestH = 0
+        for (i in 0 until thumbs.length()) {
+            val t = thumbs.optJSONObject(i) ?: continue
+            val w = t.optInt("width", 0)
+            val h = t.optInt("height", 0)
+            if (w >= bestW && w > 0 && h > 0) {
+                bestW = w
+                bestH = h
+            }
+        }
+        return bestW > 0 && bestH > 0 && bestW > bestH
+    }
+
+    /** "Canción • Artista • 1,2 M" → "Artista" (se salta la etiqueta del tipo y contadores en vivo). */
     internal fun artistOf(subtitle: String) =
-        subtitle.split("•", "·").map { it.trim() }.firstOrNull { it.isNotBlank() && it.lowercase() !in KIND }.orEmpty()
+        subtitle.split("•", "·")
+            .map { it.trim() }
+            .firstOrNull { it.isNotBlank() && it.lowercase() !in KIND && !isLiveText(it) }
+            .orEmpty()
 
     private fun JSONArray?.objects(): List<JSONObject> = if (this == null) emptyList() else (0 until length()).mapNotNull { optJSONObject(it) }
 
@@ -146,6 +212,4 @@ object YtHome {
         if (candidateArtist.isBlank() || candidateArtist.equals("YouTube Music", ignoreCase = true)) return false
         return YtMusic.isBlocked("", candidateArtist)
     }
-
-
 }

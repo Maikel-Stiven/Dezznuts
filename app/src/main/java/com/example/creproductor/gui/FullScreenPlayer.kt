@@ -61,10 +61,6 @@ import androidx.compose.material.icons.filled.SkipPrevious
 import androidx.compose.material.icons.filled.Stop
 import androidx.compose.material.icons.outlined.FavoriteBorder
 import androidx.compose.material.icons.outlined.RemoveCircleOutline
-import androidx.compose.material.icons.outlined.NotInterested
-import androidx.compose.material.icons.outlined.PersonOff
-import androidx.compose.material3.DropdownMenu
-import androidx.compose.material3.DropdownMenuItem
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.FilledIconButton
 import androidx.compose.material3.Icon
@@ -111,7 +107,6 @@ import kotlin.math.absoluteValue
 import kotlinx.coroutines.Dispatchers
 import androidx.compose.material.icons.filled.MotionPhotosOn
 import androidx.compose.material.icons.outlined.MotionPhotosOff
-import org.schabi.newpipe.extractor.timeago.patterns.el
 
 /**
  * Reproductor a pantalla completa, superpuesto sobre el resto de la app.
@@ -125,7 +120,7 @@ import org.schabi.newpipe.extractor.timeago.patterns.el
  * @param onToggleShuffle alterna el modo aleatorio en el ViewModel.
  * @param onMoveQueueItem reordena la cola (índice origen → índice destino).
  */
-@OptIn(ExperimentalMaterial3Api :: class)
+@OptIn(ExperimentalMaterial3Api::class)
 @Composable
 fun FullScreenPlayer(
     song: Song,
@@ -162,13 +157,12 @@ fun FullScreenPlayer(
     var showLyrics by remember { mutableStateOf(false) }
 
     var lastClickTime by remember { mutableStateOf(0L) }
-    fun safeClick(action: () -> Unit){
+    fun safeClick(action: () -> Unit) {
         val currentTime = System.currentTimeMillis()
-        if (currentTime - lastClickTime > 300){
+        if (currentTime - lastClickTime > 300) {
             lastClickTime = currentTime
             action()
         }
-
     }
 
     val (repeatIcon, repeatTint, modelLabel) = when (repeatMode) {
@@ -240,7 +234,7 @@ fun FullScreenPlayer(
         val coverContext = LocalContext.current
         val visualEffectsEnabled = rememberVisualEffectsEnabled()
         val coverPlayer = remember(coverContext) { AnimatedCoverPlayer(coverContext) }
-        var animatedCoverOn by remember { mutableStateOf(isAnimatedCoverOn(coverContext))}
+        var animatedCoverOn by remember { mutableStateOf(isAnimatedCoverOn(coverContext)) }
 
         androidx.compose.runtime.DisposableEffect(Unit) {
             onDispose { coverPlayer.release() }
@@ -250,269 +244,297 @@ fun FullScreenPlayer(
         }
         val (tiltX, tiltY) = rememberCoverTilt(remember { isCoverMotionOn(coverContext) })
         Box(Modifier.fillMaxSize()) {
-        CoverBackdrop(song, isPlaying)
-        // Visualizador tipo CAVA (opcional): barras de fondo en la mitad baja del reproductor.
-        if (remember { com.example.creproductor.data.Visualizer.isOn(coverContext) }) {
-            CavaVisualizer(isPlaying, Modifier.align(Alignment.BottomCenter).fillMaxWidth().fillMaxHeight(0.45f).padding(horizontal = 8.dp).graphicsLayer { alpha = 0.55f })
-        }
-        Column(
-            modifier = Modifier
-                .fillMaxSize()
-                // Con targetSdk 37 la app es edge-to-edge: este padding evita que el
-                // header quede bajo la barra de estado o el cutout, y el pie bajo la barra de gestos.
-                .windowInsetsPadding(WindowInsets.safeDrawing)
-                .padding(horizontal = 20.dp, vertical = 8.dp),
-            horizontalAlignment = Alignment.CenterHorizontally
-        ) {
-
-            // Encabezado: cerrar · de dónde suena · información técnica
-            Row(
-                modifier = Modifier.fillMaxWidth(),
-                verticalAlignment = Alignment.CenterVertically
-            ) {
-                IconButton(onClick = onDismiss) {
-                    Icon(
-                        imageVector = Icons.Default.KeyboardArrowDown,
-                        contentDescription = tr("Cerrar reproductor"),
-                        modifier = Modifier.size(32.dp)
-                    )
-                }
-                Column(
-                    modifier = Modifier.weight(1f).padding(horizontal = 8.dp),
-                    horizontalAlignment = Alignment.CenterHorizontally
-                ) {
-                    Text(
-                        text = tr("REPRODUCIENDO DESDE"),
-                        style = MaterialTheme.typography.labelSmall,
-                        maxLines = 1,
-                        color = MaterialTheme.colorScheme.onSurface.copy(alpha = 0.65f)
-                    )
-                    Text(
-                        text = song.album.takeUnless { it.isBlank() || it.equals("<unknown>", true) } ?: tr("Álbum desconocido"),
-                        style = MaterialTheme.typography.titleSmall,
-                        maxLines = 1,
-                        modifier = Modifier.basicMarquee()
-                    )
-                }
-                IconButton(onClick = {
-                    if (song.isYoutube) onOpenYtTrackMenu(song)
-                    else showTrackInfo = true
-                }) {
-                    Icon(
-                        imageVector = Icons.Default.MoreVert,
-                        contentDescription = tr( if (song.isYoutube) "Opciones" else "Información técnica")
-                    )
-                }
+            CoverBackdrop(song, isPlaying)
+            // Visualizador tipo CAVA (opcional): barras de fondo en la mitad baja del reproductor.
+            if (remember { com.example.creproductor.data.Visualizer.isOn(coverContext) }) {
+                CavaVisualizer(
+                    isPlaying,
+                    Modifier
+                        .align(Alignment.BottomCenter)
+                        .fillMaxWidth()
+                        .fillMaxHeight(0.45f)
+                        .padding(horizontal = 8.dp)
+                        .graphicsLayer { alpha = 0.55f }
+                )
             }
-
-            Spacer(Modifier.height(10.dp))
-            PlayerTabs(showLyrics) { showLyrics = it }
-
-            if (showLyrics) LyricsPane(
-                song = song,
-                currentPositionMs = currentPositionMs,
-                onSeekTo = onSeekTo,
-                modifier = Modifier.weight(1f)
-            ) else HorizontalPager(
-                state = pagerState,
-                contentPadding = PaddingValues(horizontal = 12.dp),
-                pageSpacing = 16.dp,
-                verticalAlignment = Alignment.CenterVertically,
+            Column(
                 modifier = Modifier
-                    .fillMaxWidth()
-                    .weight(1f)
-            ) { page ->
+                    .fillMaxSize()
+                    // Con targetSdk 37 la app es edge-to-edge: este padding evita que el
+                    // header quede bajo la barra de estado o el cutout, y el pie bajo la barra de gestos.
+                    .windowInsetsPadding(WindowInsets.safeDrawing)
+                    .padding(horizontal = 20.dp, vertical = 8.dp),
+                horizontalAlignment = Alignment.CenterHorizontally
+            ) {
 
-                val currentPagerSong = songs.getOrNull(page)
-
-                // La portada es el mayor cuadrado que cabe: en pantallas bajas o con texto grande ya no se aplasta ni
-                // se solapa con el selector Canción/Letra.
-                BoxWithConstraints(Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
-                Box(
-                    modifier = Modifier
-                        .size(minOf(maxWidth, maxHeight))
-                        .graphicsLayer {
-                            val pageOffset = (pagerState.currentPage - page + pagerState.currentPageOffsetFraction).absoluteValue
-                            val scale = (1f - (pageOffset * 0.12f)).coerceIn(0.88f, 1f)
-                            scaleX = scale
-                            scaleY = scale
-                            if (page == pagerState.currentPage) {
-                                cameraDistance = 16f * density
-                                rotationX = tiltX.value
-                                rotationY = -tiltY.value
-                            }
-                        }
-                        .shadow(24.dp, MaterialTheme.shapes.large)
-                        .clip(MaterialTheme.shapes.large)
-                        .background(MaterialTheme.colorScheme.surfaceContainerHigh),
-                    contentAlignment = Alignment.Center
+                // Encabezado: cerrar · de dónde suena · información técnica
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    verticalAlignment = Alignment.CenterVertically
                 ) {
-                    if (currentPagerSong?.coverModel != null) {
-                        val context = LocalContext.current
-                        var resolvedCover by remember (currentPagerSong.id, currentPagerSong.coverModel) {
-                            mutableStateOf<Any?>(currentPagerSong.coverModel)
-                        }
-                        LaunchedEffect(currentPagerSong.id) {
-                            if (currentPagerSong.isYoutube){
-                                val rawUrl = currentPagerSong.albumArtUri?.toString().orEmpty()
-                                if (rawUrl.isNotBlank()){
-                                    resolvedCover = com.example.creproductor.innertube.ArtboxFetcher.getHdCoverUrl(
-                                        artist = currentPagerSong.artist,
-                                        title = currentPagerSong.title,
-                                        fallbackUrl = rawUrl
-                                    )
-                                }
-                            }
-                        }
-                        AsyncImage(
-                            model = ImageRequest.Builder(context)
-                                .data(resolvedCover)
-                                .fetcherDispatcher(Dispatchers.IO)
-                                .decoderDispatcher(Dispatchers.IO)
-                                .crossfade(true)
-                                .build(),
-                            contentDescription = tr("Portada"),
-                            onError = {
-                                if (resolvedCover != currentPagerSong.coverModel){
-                                    resolvedCover = currentPagerSong.coverModel
-                                }
-                            },
-                            modifier = Modifier.fillMaxSize(),
-                            contentScale = ContentScale.Crop
-                        )
-
-                        AnimatedCoverLayer(song = currentPagerSong, isPlaying, active = page == pagerState.currentPage && animatedCoverOn, coverPlayer = coverPlayer)
-                    } else {
+                    IconButton(onClick = onDismiss) {
                         Icon(
-                            imageVector = Icons.Default.MusicNote,
-                            contentDescription = null,
-                            modifier = Modifier.size(120.dp),
-                            tint = MaterialTheme.colorScheme.primary.copy(alpha = 0.7f)
+                            imageVector = Icons.Default.KeyboardArrowDown,
+                            contentDescription = tr("Cerrar reproductor"),
+                            modifier = Modifier.size(32.dp)
                         )
                     }
-                    // Calidad y formato sobre la portada.
-                    if (page == pagerState.currentPage) {
-                        CoverChips(song, audioInfo, Modifier.align(Alignment.BottomStart).padding(12.dp))
+                    Column(
+                        modifier = Modifier
+                            .weight(1f)
+                            .padding(horizontal = 8.dp),
+                        horizontalAlignment = Alignment.CenterHorizontally
+                    ) {
+                        Text(
+                            text = tr(if (song.isLive) "TRANSMISIÓN EN VIVO" else "REPRODUCIENDO DESDE"),
+                            style = MaterialTheme.typography.labelSmall,
+                            maxLines = 1,
+                            color = MaterialTheme.colorScheme.onSurface.copy(alpha = 0.65f)
+                        )
+                        val liveSource = song.album.takeUnless {
+                            it.isBlank() || it.equals("<unknown>", true) || it.equals("YouTube Music", true)
+                        } ?: tr("Radio en vivo")
+                        Text(
+                            text = if (song.isLive) liveSource else (song.album.takeUnless { it.isBlank() || it.equals("<unknown>", true) } ?: tr("Álbum desconocido")),
+                            style = MaterialTheme.typography.titleSmall,
+                            maxLines = 1,
+                            modifier = Modifier.basicMarquee()
+                        )
                     }
-                }
-                }
-            }
-
-            // Título y artista a la izquierda, favorito a la derecha
-            Row(
-                modifier = Modifier.fillMaxWidth().padding(top = 16.dp),
-                verticalAlignment = Alignment.CenterVertically
-            ) {
-                Column(Modifier.weight(1f)) {
-                    Text(
-                        text = song.title,
-                        style = MaterialTheme.typography.headlineSmall,
-                        maxLines = 1,
-                        modifier = Modifier.basicMarquee()
-                    )
-                    Text(
-                        text = song.artist.takeUnless { it.isBlank() || it.equals("<unknown>", true) } ?: tr("Artista desconocido"),
-                        style = MaterialTheme.typography.bodyLarge,
-                        color = MaterialTheme.colorScheme.onSurface.copy(alpha = 0.7f),
-                        maxLines = 1,
-                        overflow = TextOverflow.Ellipsis
-                    )
-                }
-                // Los favoritos son de la biblioteca local: una canción de YouTube Music no se puede guardar ahí.
-                if (!song.isYoutube) IconButton(onClick = { onToggleFavorite(song) }) {
-                    Icon(
-                        imageVector = if (song.isFavorite) Icons.Default.Favorite else Icons.Outlined.FavoriteBorder,
-                        contentDescription = tr(if (song.isFavorite) "Quitar de favoritos" else "Añadir a favoritos"),
-                        tint = if (song.isFavorite) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurface.copy(alpha = 0.7f),
-                        modifier = Modifier.size(28.dp)
-                    )
-                }
-            }
-
-            Spacer(Modifier.height(8.dp))
-            PlayerSeekBar(positionMs = currentPositionMs, durationMs = song.duration, onSeekTo = onSeekTo)
-
-            // Controles
-            Row(
-                modifier = Modifier.fillMaxWidth().padding(vertical = 8.dp),
-                verticalAlignment = Alignment.CenterVertically,
-                horizontalArrangement = Arrangement.SpaceBetween
-            ) {
-                IconButton(onClick = onToggleShuffle) {
-                    Icon(
-                        imageVector = Icons.Default.Shuffle,
-                        contentDescription = tr(if (isShuffleEnabled) "Desactivar aleatorio" else "Activar aleatorio"),
-                        tint = if (isShuffleEnabled) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurface.copy(alpha = 0.7f)
-                    )
-                }
-                IconButton(
-                    onClick = {
-                        safeClick {
-                            if (currentPositionMs() > 5000L) onSeekTo(0L) else onPreviousClick()
-                        }
-                    },
-                    modifier = Modifier.size(56.dp)
-                ) {
-                    Icon(Icons.Default.SkipPrevious, contentDescription = tr("Anterior"), modifier = Modifier.size(40.dp))
-                }
-                FilledIconButton(
-                    onClick = onTogglePlayPause,
-                    modifier = Modifier.size(76.dp),
-                    shape = CircleShape,
-                    colors = IconButtonDefaults.filledIconButtonColors(
-                        containerColor = MaterialTheme.colorScheme.primary,
-                        contentColor = MaterialTheme.colorScheme.onPrimary
-                    )
-                ) {
-                    Icon(
-                        imageVector = if (isPlaying) Icons.Default.Pause else Icons.Default.PlayArrow,
-                        contentDescription = tr(if (isPlaying) "Pausar" else "Reproducir"),
-                        modifier = Modifier.size(40.dp)
-                    )
-                }
-                IconButton(onClick = { safeClick { onNextClick() } }, modifier = Modifier.size(56.dp)) {
-                    Icon(Icons.Default.SkipNext, contentDescription = tr("Siguiente"), modifier = Modifier.size(40.dp))
-                }
-                IconButton(onClick = onToggleRepeatMode) {
-                    Icon(imageVector = repeatIcon, contentDescription = tr(modelLabel), tint = repeatTint)
-                }
-            }
-
-            // Acciones secundarias
-            Row(
-                modifier = Modifier.fillMaxWidth(),
-                horizontalArrangement = Arrangement.SpaceBetween,
-                verticalAlignment = Alignment.CenterVertically
-            ) {
-                IconButton(onClick = onOpenEqualizer) {
-                    Icon(Icons.Default.Tune, contentDescription = tr("Ecualizador"), tint = MaterialTheme.colorScheme.onSurface.copy(alpha = 0.7f))
-                }
-
-                if (visualEffectsEnabled){
                     IconButton(onClick = {
-                        val next = !animatedCoverOn
-                        animatedCoverOn = next
-                        setAnimatedCover(coverContext, next)
-                    }){
+                        if (song.isYoutube) onOpenYtTrackMenu(song)
+                        else showTrackInfo = true
+                    }) {
                         Icon(
-                            imageVector = if (animatedCoverOn) Icons.Default.MotionPhotosOn else Icons.Outlined.MotionPhotosOff,
-                            contentDescription = tr(if (animatedCoverOn) "Desactivar portada animada" else "Activar portada animada"),
-                            tint = if (animatedCoverOn) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurface.copy(alpha = 0.7f)
+                            imageVector = Icons.Default.MoreVert,
+                            contentDescription = tr(if (song.isYoutube) "Opciones" else "Información técnica")
                         )
                     }
                 }
-                IconButton(onClick = {
-                    showQueueBottomSheet = true
-                    onOpenQueueClick()
-                }) {
-                    Icon(Icons.AutoMirrored.Filled.QueueMusic, contentDescription = tr("Cola de reproducción"), tint = MaterialTheme.colorScheme.onSurface.copy(alpha = 0.7f))
+
+                Spacer(Modifier.height(10.dp))
+                if (!song.isLive) {
+                    PlayerTabs(showLyrics) { showLyrics = it }
+                }
+
+                if (showLyrics && !song.isLive) LyricsPane(
+                    song = song,
+                    currentPositionMs = currentPositionMs,
+                    onSeekTo = onSeekTo,
+                    modifier = Modifier.weight(1f)
+                ) else HorizontalPager(
+                    state = pagerState,
+                    contentPadding = PaddingValues(horizontal = 12.dp),
+                    pageSpacing = 16.dp,
+                    verticalAlignment = Alignment.CenterVertically,
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .weight(1f)
+                ) { page ->
+
+                    val currentPagerSong = songs.getOrNull(page)
+
+                    // La portada es el mayor cuadrado que cabe: en pantallas bajas o con texto grande ya no se aplasta ni
+                    // se solapa con el selector Canción/Letra.
+                    BoxWithConstraints(Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
+                        Box(
+                            modifier = Modifier
+                                .size(minOf(maxWidth, maxHeight))
+                                .graphicsLayer {
+                                    val pageOffset = (pagerState.currentPage - page + pagerState.currentPageOffsetFraction).absoluteValue
+                                    val scale = (1f - (pageOffset * 0.12f)).coerceIn(0.88f, 1f)
+                                    scaleX = scale
+                                    scaleY = scale
+                                    if (page == pagerState.currentPage) {
+                                        cameraDistance = 16f * density
+                                        rotationX = tiltX.value
+                                        rotationY = -tiltY.value
+                                    }
+                                }
+                                .shadow(24.dp, MaterialTheme.shapes.large)
+                                .clip(MaterialTheme.shapes.large)
+                                .background(MaterialTheme.colorScheme.surfaceContainerHigh),
+                            contentAlignment = Alignment.Center
+                        ) {
+                            if (currentPagerSong?.coverModel != null) {
+                                val context = LocalContext.current
+                                var resolvedCover by remember(currentPagerSong.id, currentPagerSong.coverModel) {
+                                    mutableStateOf<Any?>(currentPagerSong.coverModel)
+                                }
+                                LaunchedEffect(currentPagerSong.id) {
+                                    if (currentPagerSong.isYoutube && !currentPagerSong.isLive) {
+                                        val rawUrl = currentPagerSong.albumArtUri?.toString().orEmpty()
+                                        if (rawUrl.isNotBlank()) {
+                                            resolvedCover = com.example.creproductor.innertube.ArtboxFetcher.getHdCoverUrl(
+                                                artist = currentPagerSong.artist,
+                                                title = currentPagerSong.title,
+                                                fallbackUrl = rawUrl
+                                            )
+                                        }
+                                    }
+                                }
+                                AsyncImage(
+                                    model = ImageRequest.Builder(context)
+                                        .data(resolvedCover)
+                                        .fetcherDispatcher(Dispatchers.IO)
+                                        .decoderDispatcher(Dispatchers.IO)
+                                        .crossfade(true)
+                                        .build(),
+                                    contentDescription = tr("Portada"),
+                                    onError = {
+                                        if (resolvedCover != currentPagerSong.coverModel) {
+                                            resolvedCover = currentPagerSong.coverModel
+                                        }
+                                    },
+                                    modifier = Modifier.fillMaxSize(),
+                                    contentScale = ContentScale.Crop
+                                )
+
+                                AnimatedCoverLayer(
+                                    song = currentPagerSong,
+                                    isPlaying,
+                                    active = page == pagerState.currentPage && animatedCoverOn,
+                                    coverPlayer = coverPlayer
+                                )
+                            } else {
+                                Icon(
+                                    imageVector = Icons.Default.MusicNote,
+                                    contentDescription = null,
+                                    modifier = Modifier.size(120.dp),
+                                    tint = MaterialTheme.colorScheme.primary.copy(alpha = 0.7f)
+                                )
+                            }
+                            // Calidad y formato sobre la portada.
+                            if (page == pagerState.currentPage) {
+                                CoverChips(song, audioInfo, Modifier.align(Alignment.BottomStart).padding(12.dp))
+                            }
+                        }
+                    }
+                }
+
+                // Título y artista a la izquierda, favorito a la derecha
+                Row(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .padding(top = 16.dp),
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    Column(Modifier.weight(1f)) {
+                        Text(
+                            text = song.title,
+                            style = MaterialTheme.typography.headlineSmall,
+                            maxLines = 1,
+                            modifier = Modifier.basicMarquee()
+                        )
+                        Text(
+                            text = song.artist.takeUnless { it.isBlank() || it.equals("<unknown>", true) } ?: tr("Artista desconocido"),
+                            style = MaterialTheme.typography.bodyLarge,
+                            color = MaterialTheme.colorScheme.onSurface.copy(alpha = 0.7f),
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis
+                        )
+                    }
+                    // Los favoritos son de la biblioteca local: una canción de YouTube Music no se puede guardar ahí.
+                    if (!song.isYoutube) IconButton(onClick = { onToggleFavorite(song) }) {
+                        Icon(
+                            imageVector = if (song.isFavorite) Icons.Default.Favorite else Icons.Outlined.FavoriteBorder,
+                            contentDescription = tr(if (song.isFavorite) "Quitar de favoritos" else "Añadir a favoritos"),
+                            tint = if (song.isFavorite) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurface.copy(alpha = 0.7f),
+                            modifier = Modifier.size(28.dp)
+                        )
+                    }
+                }
+
+                Spacer(Modifier.height(8.dp))
+                if (song.isLive) {
+                    LiveStreamBar(isPlaying = isPlaying)
+                } else {
+                    PlayerSeekBar(positionMs = currentPositionMs, durationMs = song.duration, onSeekTo = onSeekTo)
+                }
+
+                // Controles
+                Row(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .padding(vertical = 8.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.SpaceBetween
+                ) {
+                    IconButton(onClick = onToggleShuffle) {
+                        Icon(
+                            imageVector = Icons.Default.Shuffle,
+                            contentDescription = tr(if (isShuffleEnabled) "Desactivar aleatorio" else "Activar aleatorio"),
+                            tint = if (isShuffleEnabled) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurface.copy(alpha = 0.7f)
+                        )
+                    }
+                    IconButton(
+                        onClick = {
+                            safeClick {
+                                if (!song.isLive && currentPositionMs() > 5000L) onSeekTo(0L) else onPreviousClick()
+                            }
+                        },
+                        modifier = Modifier.size(56.dp)
+                    ) {
+                        Icon(Icons.Default.SkipPrevious, contentDescription = tr("Anterior"), modifier = Modifier.size(40.dp))
+                    }
+                    FilledIconButton(
+                        onClick = onTogglePlayPause,
+                        modifier = Modifier.size(76.dp),
+                        shape = CircleShape,
+                        colors = IconButtonDefaults.filledIconButtonColors(
+                            containerColor = MaterialTheme.colorScheme.primary,
+                            contentColor = MaterialTheme.colorScheme.onPrimary
+                        )
+                    ) {
+                        Icon(
+                            imageVector = if (isPlaying) Icons.Default.Pause else Icons.Default.PlayArrow,
+                            contentDescription = tr(if (isPlaying) "Pausar" else "Reproducir"),
+                            modifier = Modifier.size(40.dp)
+                        )
+                    }
+                    IconButton(onClick = { safeClick { onNextClick() } }, modifier = Modifier.size(56.dp)) {
+                        Icon(Icons.Default.SkipNext, contentDescription = tr("Siguiente"), modifier = Modifier.size(40.dp))
+                    }
+                    IconButton(onClick = onToggleRepeatMode) {
+                        Icon(imageVector = repeatIcon, contentDescription = tr(modelLabel), tint = repeatTint)
+                    }
+                }
+
+                // Acciones secundarias
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.SpaceBetween,
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    IconButton(onClick = onOpenEqualizer) {
+                        Icon(Icons.Default.Tune, contentDescription = tr("Ecualizador"), tint = MaterialTheme.colorScheme.onSurface.copy(alpha = 0.7f))
+                    }
+
+                    if (visualEffectsEnabled) {
+                        IconButton(onClick = {
+                            val next = !animatedCoverOn
+                            animatedCoverOn = next
+                            setAnimatedCover(coverContext, next)
+                        }) {
+                            Icon(
+                                imageVector = if (animatedCoverOn) Icons.Default.MotionPhotosOn else Icons.Outlined.MotionPhotosOff,
+                                contentDescription = tr(if (animatedCoverOn) "Desactivar portada animada" else "Activar portada animada"),
+                                tint = if (animatedCoverOn) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurface.copy(alpha = 0.7f)
+                            )
+                        }
+                    }
+                    IconButton(onClick = {
+                        showQueueBottomSheet = true
+                        onOpenQueueClick()
+                    }) {
+                        Icon(Icons.AutoMirrored.Filled.QueueMusic, contentDescription = tr("Cola de reproducción"), tint = MaterialTheme.colorScheme.onSurface.copy(alpha = 0.7f))
+                    }
                 }
             }
-        }
         }
     }
     if (showTrackInfo) TrackInfoDialog(song, audioInfo, onEdit = { onEditSong(song) }) { showTrackInfo = false }
-    if (showQueueBottomSheet){
+    if (showQueueBottomSheet) {
         val sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true)
         val queueLazyListState = rememberLazyListState()
 
@@ -532,7 +554,7 @@ fun FullScreenPlayer(
         }
 
         ModalBottomSheet(
-            onDismissRequest = {showQueueBottomSheet = false},
+            onDismissRequest = { showQueueBottomSheet = false },
             sheetState = sheetState,
             dragHandle = null,
             containerColor = MaterialTheme.colorScheme.surfaceContainerHigh,
@@ -549,9 +571,9 @@ fun FullScreenPlayer(
                         .fillMaxWidth()
                         .padding(bottom = 4.dp),
                     contentAlignment = Alignment.Center
-                ){
+                ) {
                     IconButton(
-                        onClick = {showQueueBottomSheet = false},
+                        onClick = { showQueueBottomSheet = false },
                         modifier = Modifier.size(32.dp)
                     ) {
                         Icon(
@@ -630,13 +652,13 @@ fun FullScreenPlayer(
                 ) {
                     itemsIndexed(
                         items = songs,
-                        key = { index, songItem -> Pair(songItem.id, index)}
-                    ){index, queueSong ->
+                        key = { index, songItem -> Pair(songItem.id, index) }
+                    ) { index, queueSong ->
                         val isCurrent = queueSong.id == song.id
                         val isBeingDragged = draggedIndex == index
 
                         val currentIndex by rememberUpdatedState(index)
-                        val  currentLastIndex  by rememberUpdatedState(songs.lastIndex)
+                        val currentLastIndex by rememberUpdatedState(songs.lastIndex)
                         val currentOnMoveQueueItem by rememberUpdatedState(onMoveQueueItem)
 
                         val itemBackgroundColor = when {
@@ -650,8 +672,8 @@ fun FullScreenPlayer(
                                 .fillMaxWidth()
                                 .animateItem()
                                 .zIndex(if (isBeingDragged) 2f else 0f)
-                                .graphicsLayer{
-                                    if (isBeingDragged){
+                                .graphicsLayer {
+                                    if (isBeingDragged) {
                                         translationY = draggingOffset
                                         scaleX = 1.03f
                                         scaleY = 1.03f
@@ -660,10 +682,10 @@ fun FullScreenPlayer(
                                 .shadow(
                                     elevation = if (isBeingDragged) 8.dp else 0.dp,
                                     shape = MaterialTheme.shapes.small
-                                 )
+                                )
                                 .clip(MaterialTheme.shapes.small)
                                 .background(itemBackgroundColor)
-                                .clickable{
+                                .clickable {
                                     onSongSelected(queueSong)
                                     showQueueBottomSheet = false
                                 }
@@ -693,31 +715,29 @@ fun FullScreenPlayer(
                                                 draggedIndex?.let { activeIdx ->
                                                     draggingOffset += dragAmount.y
                                                     val rowHeightPx = 58.dp.toPx()
-                                                    val  steps = (draggingOffset / rowHeightPx).toInt()
+                                                    val steps = (draggingOffset / rowHeightPx).toInt()
 
                                                     if (steps != 0) {
-                                                    val targetIndex = (activeIdx + steps).coerceIn(0, currentLastIndex)
-                                                    if (targetIndex != activeIdx) {
-                                                        val indexDiff = targetIndex - activeIdx
-                                                        currentOnMoveQueueItem(activeIdx, targetIndex)
-                                                        draggedIndex = targetIndex
-                                                        draggingOffset -= indexDiff * rowHeightPx
+                                                        val targetIndex = (activeIdx + steps).coerceIn(0, currentLastIndex)
+                                                        if (targetIndex != activeIdx) {
+                                                            val indexDiff = targetIndex - activeIdx
+                                                            currentOnMoveQueueItem(activeIdx, targetIndex)
+                                                            draggedIndex = targetIndex
+                                                            draggingOffset -= indexDiff * rowHeightPx
+                                                        }
                                                     }
                                                 }
-                                                }
-
-
                                             }
                                         )
                                     },
                                 contentAlignment = Alignment.Center
-                            ){
+                            ) {
                                 Icon(
                                     imageVector = Icons.Default.DragHandle,
                                     contentDescription = tr("Reordenar pista"),
                                     tint = if (isBeingDragged) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.5f),
                                     modifier = Modifier
-                                        .padding( end = 8.dp)
+                                        .padding(end = 8.dp)
                                         .size(20.dp)
                                 )
                             }
@@ -769,22 +789,42 @@ fun FullScreenPlayer(
                                     overflow = TextOverflow.Ellipsis
                                 )
 
-                                val artistText = if (queueSong.artist.isBlank() || queueSong.artist.equals("<unknown>", ignoreCase = true)){
+                                val artistText = if (queueSong.artist.isBlank() || queueSong.artist.equals("<unknown>", ignoreCase = true)) {
                                     tr("Artista desconocido")
-                                }else{
+                                } else {
                                     queueSong.artist
                                 }
 
-                                Text(
-                                    text = artistText,
-                                    style = MaterialTheme.typography.bodySmall,
-                                    color = MaterialTheme.colorScheme.onSurfaceVariant,
-                                    maxLines = 1,
-                                    overflow = TextOverflow.Ellipsis
-                                )
+                                Row(
+                                    verticalAlignment = Alignment.CenterVertically,
+                                    horizontalArrangement = Arrangement.spacedBy(6.dp)
+                                ) {
+                                    if (queueSong.isLive) {
+                                        Surface(
+                                            color = MaterialTheme.colorScheme.errorContainer,
+                                            shape = RoundedCornerShape(4.dp)
+                                        ) {
+                                            Text(
+                                                text = tr("EN VIVO"),
+                                                style = MaterialTheme.typography.labelSmall,
+                                                fontWeight = FontWeight.Bold,
+                                                color = MaterialTheme.colorScheme.onErrorContainer,
+                                                maxLines = 1,
+                                                modifier = Modifier.padding(horizontal = 5.dp, vertical = 1.dp)
+                                            )
+                                        }
+                                    }
+                                    Text(
+                                        text = artistText,
+                                        style = MaterialTheme.typography.bodySmall,
+                                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                        maxLines = 1,
+                                        overflow = TextOverflow.Ellipsis
+                                    )
+                                }
                             }
 
-                            if (isCurrent){
+                            if (isCurrent) {
                                 PlayingEqualizerIcon(
                                     color = MaterialTheme.colorScheme.primary,
                                     isPlaying = isPlaying,
@@ -793,7 +833,7 @@ fun FullScreenPlayer(
                             }
 
                             IconButton(
-                                onClick = {onRemoveQueue(queueSong)},
+                                onClick = { onRemoveQueue(queueSong) },
                                 modifier = Modifier.size(32.dp)
                             ) {
                                 Icon(
@@ -827,10 +867,10 @@ fun FullScreenPlayer(
 }
 
 
-private fun formatTime(ms: Long): String{
-    val  minutes = TimeUnit.MILLISECONDS.toMinutes(ms)
+private fun formatTime(ms: Long): String {
+    val minutes = TimeUnit.MILLISECONDS.toMinutes(ms)
     val seconds = TimeUnit.MILLISECONDS.toSeconds(ms) % 60
-    return String.format(java.util.Locale.getDefault(),"%02d:%02d", minutes, seconds)
+    return String.format(java.util.Locale.getDefault(), "%02d:%02d", minutes, seconds)
 }
 
 /**
@@ -901,6 +941,71 @@ private fun PlayerSeekBar(positionMs: () -> Long, durationMs: Long, onSeekTo: (L
     }
 }
 
+/** Indicador continuo que reemplaza la barra de progreso cuando suena una transmisión en vivo. */
+@Composable
+private fun LiveStreamBar(isPlaying: Boolean) {
+    Column(
+        modifier = Modifier
+            .fillMaxWidth()
+            .padding(vertical = 10.dp)
+    ) {
+        Box(
+            modifier = Modifier
+                .fillMaxWidth()
+                .height(5.dp)
+                .clip(CircleShape)
+                .background(
+                    if (isPlaying) Color(0xFFE53935).copy(alpha = 0.85f)
+                    else MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.3f)
+                )
+        )
+        Spacer(Modifier.height(10.dp))
+        Row(
+            modifier = Modifier
+                .fillMaxWidth()
+                .padding(horizontal = 4.dp),
+            horizontalArrangement = Arrangement.SpaceBetween,
+            verticalAlignment = Alignment.CenterVertically
+        ) {
+            Row(
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(6.dp),
+                modifier = Modifier
+                    .clip(RoundedCornerShape(50))
+                    .background(
+                        if (isPlaying) MaterialTheme.colorScheme.errorContainer
+                        else MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.5f)
+                    )
+                    .border(
+                        1.dp,
+                        if (isPlaying) MaterialTheme.colorScheme.error.copy(alpha = 0.5f)
+                        else MaterialTheme.colorScheme.outlineVariant,
+                        RoundedCornerShape(50)
+                    )
+                    .padding(horizontal = 10.dp, vertical = 3.dp)
+            ) {
+                Box(
+                    modifier = Modifier
+                        .size(7.dp)
+                        .clip(CircleShape)
+                        .background(if (isPlaying) MaterialTheme.colorScheme.error else MaterialTheme.colorScheme.onSurfaceVariant)
+                )
+                Text(
+                    text = tr("EN VIVO"),
+                    style = MaterialTheme.typography.labelSmall,
+                    fontWeight = FontWeight.Bold,
+                    color = if (isPlaying) MaterialTheme.colorScheme.onErrorContainer else MaterialTheme.colorScheme.onSurfaceVariant
+                )
+            }
+            Text(
+                text = tr("Streaming continuo"),
+                style = MaterialTheme.typography.labelSmall,
+                color = MaterialTheme.colorScheme.onSurfaceVariant
+            )
+        }
+    }
+}
+
 
 /**
  * Fondo "cristal" del reproductor: capas de la carátula desenfocadas, más saturadas, que flotan y giran despacio.
@@ -918,12 +1023,12 @@ private fun PlayerSeekBar(positionMs: () -> Long, durationMs: Long, onSeekTo: (L
  */
 @Composable
 private fun CoverBackdrop(song: Song, playing: Boolean) {
-    val context = androidx.compose.ui.platform.LocalContext.current
+    val context = LocalContext.current
     val painter = coil.compose.rememberAsyncImagePainter(
         remember(song.id) { ImageRequest.Builder(context).data(song.coverModel).size(24).transformations(SaturateTransformation(1.35f)).build() }
     )
     val canAnimate = rememberVisualEffectsEnabled()
-    val t = remember { androidx.compose.runtime.mutableFloatStateOf(0.5f) }
+    val t = remember { mutableFloatStateOf(0.5f) }
     LaunchedEffect(canAnimate && playing) {
         if (!(canAnimate && playing)) return@LaunchedEffect
         val start = androidx.compose.runtime.withFrameNanos { it }

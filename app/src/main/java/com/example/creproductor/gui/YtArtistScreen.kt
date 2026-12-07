@@ -205,6 +205,7 @@ fun YtArtistScreen(
                             }
                         }
                         itemsIndexed(visibleSongs, key = { idx, t -> "top_${idx}_${t.url}" }) { index, track ->
+                            val isLive = track.isLive || YtMusic.isLiveUrl(track.url)
                             ListItem(
                                 headlineContent = {
                                     Text(track.title, maxLines = 1, overflow = TextOverflow.Ellipsis)
@@ -214,7 +215,27 @@ fun YtArtistScreen(
                                         track.artist.takeIf { it.isNotBlank() },
                                         track.album?.takeIf { it.isNotBlank() }
                                     ).joinToString(" • ")
-                                    Text(sub, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                                    Row(
+                                        verticalAlignment = Alignment.CenterVertically,
+                                        horizontalArrangement = Arrangement.spacedBy(6.dp)
+                                    ) {
+                                        if (isLive) {
+                                            androidx.compose.material3.Surface(
+                                                color = MaterialTheme.colorScheme.errorContainer,
+                                                shape = androidx.compose.foundation.shape.RoundedCornerShape(4.dp)
+                                            ) {
+                                                Text(
+                                                    text = tr("EN VIVO"),
+                                                    style = MaterialTheme.typography.labelSmall,
+                                                    fontWeight = FontWeight.Bold,
+                                                    color = MaterialTheme.colorScheme.onErrorContainer,
+                                                    maxLines = 1,
+                                                    modifier = Modifier.padding(horizontal = 5.dp, vertical = 1.dp)
+                                                )
+                                            }
+                                        }
+                                        Text(sub, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                                    }
                                 },
                                 leadingContent = {
                                     val thumbModifier = if (track.isVideo){

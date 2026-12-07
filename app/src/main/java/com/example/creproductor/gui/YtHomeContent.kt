@@ -22,12 +22,10 @@ import androidx.compose.foundation.rememberScrollState
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.Add
 import androidx.compose.material.icons.filled.CloudQueue
-import androidx.compose.material.icons.filled.Delete
 import androidx.compose.material.icons.filled.MoreVert
 import androidx.compose.material.icons.filled.ThumbUp
 import androidx.compose.material3.Button
 import androidx.compose.material3.CircularProgressIndicator
-import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.FilterChip
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
@@ -68,7 +66,6 @@ import kotlinx.coroutines.withContext
  * Inicio de la pestaña YT Music: estados de ánimo, "Me gusta" (con sesión) y los estantes de YouTube Music. Un álbum o
  * lista se abre en una hoja con sus canciones; una canción suena al tocarla.
  */
-@OptIn(ExperimentalMaterial3Api::class)
 @Composable
 internal fun YtHomeContent(
     loggedIn: Boolean,
@@ -140,24 +137,44 @@ internal fun YtHomeContent(
                     itemsIndexed(quick.take(5), key = { i, t -> "q$i|${t.url}" }) { _, t ->
                         ListItem(
                             headlineContent = { Text(t.title, maxLines = 1, overflow = TextOverflow.Ellipsis) },
-                            supportingContent = { Text(t.artist, maxLines = 1, overflow = TextOverflow.Ellipsis) },
-                            leadingContent = {
-                                val thumbModifier = if (t.isVideo){
-                                    Modifier.width(85.dp).height(48.dp)
-                                }else{
-                                    Modifier.size(48.dp)
+                            supportingContent = {
+                                if (t.isLive) {
+                                    Row(
+                                        verticalAlignment = Alignment.CenterVertically,
+                                        horizontalArrangement = Arrangement.spacedBy(6.dp)
+                                    ) {
+                                        Surface(
+                                            color = MaterialTheme.colorScheme.errorContainer,
+                                            shape = androidx.compose.foundation.shape.RoundedCornerShape(4.dp)
+                                        ) {
+                                            Text(
+                                                text = tr("EN VIVO"),
+                                                style = MaterialTheme.typography.labelSmall,
+                                                fontWeight = FontWeight.Bold,
+                                                color = MaterialTheme.colorScheme.onErrorContainer,
+                                                maxLines = 1,
+                                                modifier = Modifier.padding(horizontal = 5.dp, vertical = 1.dp)
+                                            )
+                                        }
+                                        Text(t.artist, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                                    }
+                                } else {
+                                    Text(t.artist, maxLines = 1, overflow = TextOverflow.Ellipsis)
                                 }
+                            },
+                            leadingContent = {
                                 AsyncImage(
                                     model = t.thumbnail,
                                     contentDescription = null,
                                     contentScale = ContentScale.Crop,
-                                    modifier = thumbModifier.clip(MaterialTheme.shapes.small))
+                                    modifier = Modifier.size(48.dp).clip(MaterialTheme.shapes.small)
+                                )
                             },
                             trailingContent = {
                                 IconButton(onClick = { onTrackOptionsClick(t) }) {
                                     Icon(
                                         imageVector = Icons.Default.MoreVert,
-                                        contentDescription = tr("Opciones"),
+                                        contentDescription = null,
                                         tint = MaterialTheme.colorScheme.onSurfaceVariant
                                     )
                                 }
@@ -172,8 +189,8 @@ internal fun YtHomeContent(
                     Text(tr("Accesos directos"), style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.Bold, modifier = Modifier.padding(start = 16.dp, top = 16.dp, bottom = 8.dp))
                     Column(Modifier.padding(horizontal = 16.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
                         val likedLabel = tr("Música que te gustó")
-                        val cells = listOf(Triple(likedLabel, null as String?, { if (loggedIn) showLiked = true else onLogin() })) +
-                                shortcuts.map { it -> Triple(it.title, it.thumbnail, { it.track?.let(onPlay) ?: onOpenItem(it) }) }
+                        val cells = listOf(Triple(likedLabel, null as String?) { if (loggedIn) showLiked = true else onLogin() }) +
+                                shortcuts.map { Triple(it.title, it.thumbnail) { it.track?.let(onPlay) ?: onOpenItem(it) } }
                         cells.chunked(3).forEach { row ->
                             Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                                 row.forEach { (title, thumb, act) -> ShortcutTile(Modifier.weight(1f), title, thumb, act) }
@@ -190,96 +207,95 @@ internal fun YtHomeContent(
                         }
                     }
                 }
-
             }
         }
-                // Sección "Tus playlists"
-                item {
-                    Row(
-                        Modifier
-                            .fillMaxWidth()
-                            .padding(start = 16.dp, end = 16.dp, top = 20.dp, bottom = 8.dp),
-                        verticalAlignment = Alignment.CenterVertically
+        // Sección "Tus playlists"
+        item {
+            Row(
+                Modifier
+                    .fillMaxWidth()
+                    .padding(start = 16.dp, end = 16.dp, top = 20.dp, bottom = 8.dp),
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                Text(
+                    tr("Tus playlists"),
+                    style = MaterialTheme.typography.titleMedium,
+                    fontWeight = FontWeight.Bold,
+                    modifier = Modifier.weight(1f)
+                )
+                IconButton(onClick = onCreatePlaylistClick) {
+                    Icon(Icons.Default.Add, contentDescription = tr("Crear playlist"))
+                }
+            }
+            LazyRow(
+                contentPadding = PaddingValues(horizontal = 16.dp),
+                horizontalArrangement = Arrangement.spacedBy(12.dp)
+            ) {
+                item(key = "yt_create_playlist_tile") {
+                    Surface(
+                        modifier = Modifier
+                            .size(140.dp)
+                            .clip(MaterialTheme.shapes.medium)
+                            .clickable(onClick = onCreatePlaylistClick),
+                        color = MaterialTheme.colorScheme.surfaceContainerHigh
                     ) {
-                        Text(
-                            tr("Tus playlists"),
-                            style = MaterialTheme.typography.titleMedium,
-                            fontWeight = FontWeight.Bold,
-                            modifier = Modifier.weight(1f)
-                        )
-                        IconButton(onClick = onCreatePlaylistClick) {
-                            Icon(Icons.Default.Add, contentDescription = tr("Crear playlist"))
-                        }
-                    }
-                    LazyRow(
-                        contentPadding = PaddingValues(horizontal = 16.dp),
-                        horizontalArrangement = Arrangement.spacedBy(12.dp)
-                    ) {
-                        item(key = "yt_create_playlist_tile") {
-                            Surface(
-                                modifier = Modifier
-                                    .size(140.dp)
-                                    .clip(MaterialTheme.shapes.medium)
-                                    .clickable(onClick = onCreatePlaylistClick),
-                                color = MaterialTheme.colorScheme.surfaceContainerHigh
-                            ) {
-                                Column(
-                                    modifier = Modifier.fillMaxSize(),
-                                    horizontalAlignment = Alignment.CenterHorizontally,
-                                    verticalArrangement = Arrangement.Center
-                                ) {
-                                    Icon(
-                                        Icons.Default.Add,
-                                        contentDescription = null,
-                                        modifier = Modifier.size(36.dp),
-                                        tint = MaterialTheme.colorScheme.primary
-                                    )
-                                    Spacer(Modifier.height(8.dp))
-                                    Text(
-                                        tr("Crear playlist"),
-                                        style = MaterialTheme.typography.labelMedium,
-                                        fontWeight = FontWeight.SemiBold
-                                    )
-                                }
-                            }
-                        }
-                        items(ytPlaylists, key = {"yt_pl" + it.id}) { pl ->
-                            YtPlaylistCard(
-                                playlist = pl,
-                                onClick = { onOpenYtPlaylist (pl) }
+                        Column(
+                            modifier = Modifier.fillMaxSize(),
+                            horizontalAlignment = Alignment.CenterHorizontally,
+                            verticalArrangement = Arrangement.Center
+                        ) {
+                            Icon(
+                                Icons.Default.Add,
+                                contentDescription = null,
+                                modifier = Modifier.size(36.dp),
+                                tint = MaterialTheme.colorScheme.primary
+                            )
+                            Spacer(Modifier.height(8.dp))
+                            Text(
+                                tr("Crear playlist"),
+                                style = MaterialTheme.typography.labelMedium,
+                                fontWeight = FontWeight.SemiBold
                             )
                         }
                     }
                 }
+                items(ytPlaylists, key = { "yt_pl" + it.id }) { pl ->
+                    YtPlaylistCard(
+                        playlist = pl,
+                        onClick = { onOpenYtPlaylist(pl) }
+                    )
+                }
+            }
+        }
     }
 }
 
 @Composable
-private fun YtPlaylistCard(playlist: YtPlaylist, onClick: () -> Unit){
-    val firstThumb = playlist.tracks.firstOrNull {!it.thumbnail.isNullOrBlank()}?.thumbnail
+private fun YtPlaylistCard(playlist: YtPlaylist, onClick: () -> Unit) {
+    val firstThumb = playlist.tracks.firstOrNull { !it.thumbnail.isNullOrBlank() }?.thumbnail
     Column(modifier = Modifier.width(140.dp).clip(MaterialTheme.shapes.medium).clickable(onClick = onClick)) {
-       if (firstThumb != null){
-           AsyncImage(
-               model = firstThumb,
-               contentDescription = null,
-               contentScale = ContentScale.Crop,
-               modifier = Modifier.size(140.dp).clip(MaterialTheme.shapes.medium)
-           )
-       }else{
-           Surface(
-               modifier = Modifier.size(140.dp).clip(MaterialTheme.shapes.medium),
-               color = MaterialTheme.colorScheme.surfaceContainerHigh
-           ) {
-               Box(contentAlignment = Alignment.Center){
-                   Icon(
-                       imageVector = Icons.Default.CloudQueue,
-                       contentDescription = null,
-                       modifier = Modifier.size(48.dp),
-                       tint = MaterialTheme.colorScheme.primary
-                   )
-               }
-           }
-       }
+        if (firstThumb != null) {
+            AsyncImage(
+                model = firstThumb,
+                contentDescription = null,
+                contentScale = ContentScale.Crop,
+                modifier = Modifier.size(140.dp).clip(MaterialTheme.shapes.medium)
+            )
+        } else {
+            Surface(
+                modifier = Modifier.size(140.dp).clip(MaterialTheme.shapes.medium),
+                color = MaterialTheme.colorScheme.surfaceContainerHigh
+            ) {
+                Box(contentAlignment = Alignment.Center) {
+                    Icon(
+                        imageVector = Icons.Default.CloudQueue,
+                        contentDescription = null,
+                        modifier = Modifier.size(48.dp),
+                        tint = MaterialTheme.colorScheme.primary
+                    )
+                }
+            }
+        }
         Text(playlist.name, style = MaterialTheme.typography.bodyMedium, fontWeight = FontWeight.Medium, maxLines = 2, overflow = TextOverflow.Ellipsis, modifier = Modifier.padding(top = 6.dp))
         Text("${playlist.tracks.size} " + tr("canciones"), style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant, maxLines = 1, overflow = TextOverflow.Ellipsis)
     }
@@ -288,21 +304,42 @@ private fun YtPlaylistCard(playlist: YtPlaylist, onClick: () -> Unit){
 @Composable
 private fun YtItemCard(item: YtItem, onClick: () -> Unit) {
     val isVideo = item.track?.isVideo == true
+    val isLive = item.track?.isLive == true
     val cardWidth = if (isVideo) 248.dp else 140.dp
     Column(Modifier.width(cardWidth).clip(MaterialTheme.shapes.medium).clickable(onClick = onClick)) {
-        AsyncImage(
-            model = item.thumbnail,
-            contentDescription = null,
-            contentScale = ContentScale.Crop,
-            modifier = Modifier
-                .width(cardWidth)
-                .height(140.dp)
-                .clip(MaterialTheme.shapes.medium)
-        )
+        Box {
+            AsyncImage(
+                model = item.thumbnail,
+                contentDescription = null,
+                contentScale = ContentScale.Crop,
+                modifier = Modifier
+                    .width(cardWidth)
+                    .height(140.dp)
+                    .clip(MaterialTheme.shapes.medium)
+            )
+            if (isLive) {
+                Surface(
+                    color = Color(0xFFD32F2F),
+                    shape = androidx.compose.foundation.shape.RoundedCornerShape(4.dp),
+                    modifier = Modifier
+                        .align(Alignment.BottomStart)
+                        .padding(8.dp)
+                ) {
+                    Text(
+                        text = tr("EN VIVO"),
+                        style = MaterialTheme.typography.labelSmall,
+                        fontWeight = FontWeight.Bold,
+                        color = Color.White,
+                        modifier = Modifier.padding(horizontal = 6.dp, vertical = 2.dp)
+                    )
+                }
+            }
+        }
         Text(item.title, style = MaterialTheme.typography.bodyMedium, fontWeight = FontWeight.Medium, maxLines = 2, overflow = TextOverflow.Ellipsis, modifier = Modifier.padding(top = 6.dp))
         if (item.subtitle.isNotBlank()) Text(item.subtitle, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant, maxLines = 1, overflow = TextOverflow.Ellipsis)
     }
 }
+
 /** Atajo cuadrado del inicio: portada (o el pulgar de "Me gusta") y título. */
 @Composable
 private fun ShortcutTile(modifier: Modifier, title: String, thumbnail: String?, onClick: () -> Unit) {

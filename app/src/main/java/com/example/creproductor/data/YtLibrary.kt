@@ -109,6 +109,25 @@ object YtLibrary {
         column?.optJSONObject("musicResponsiveListItemFlexColumnRenderer")?.optJSONObject("text")?.optJSONArray("runs")
             ?.let { r -> (0 until r.length()).joinToString("") { r.getJSONObject(it).optString("text") } }.orEmpty()
 
+    private fun isLiveText(raw: String): Boolean {
+        val lower = raw.trim().lowercase()
+        return lower == "en vivo" || lower == "live" || lower == "en directo" ||
+                Regex("^\\d+([.,]\\d+)?\\s*[kmb]?\\s*(de\\s+)?(viendo|watching|espectadores|spectators|usuarios viendo|personas viendo)$").matches(lower)
+    }
+
+    private fun hasLiveBadge(item: JSONObject): Boolean {
+        val badges = item.optJSONArray("badges") ?: return false
+        for (i in 0 until badges.length()) {
+            val b = badges.optJSONObject(i) ?: continue
+            if (b.has("liveBadgeRenderer")) return true
+            val iconType = b.optJSONObject("musicInlineBadgeRenderer")
+                ?.optJSONObject("icon")
+                ?.optString("iconType").orEmpty()
+            if (iconType.contains("LIVE", ignoreCase = true)) return true
+        }
+        return false
+    }
+
     internal fun toTrack(item: JSONObject): YtTrack? {
         val videoId = item.optJSONObject("playlistItemData")?.optString("videoId")?.takeIf { it.isNotEmpty() } ?: return null
         val cols = item.optJSONArray("flexColumns") ?: return null
@@ -116,10 +135,26 @@ object YtLibrary {
         val duration = item.optJSONArray("fixedColumns")?.optJSONObject(0)
             ?.optJSONObject("musicResponsiveListItemFixedColumnRenderer")?.optJSONObject("text")?.optJSONArray("runs")
             ?.optJSONObject(0)?.optString("text").orEmpty()
+        val rawSub = runsText(cols.optJSONObject(1))
+        val subParts = rawSub.split("•", "·").map { it.trim() }
+        val isLive = hasLiveBadge(item) || subParts.any(::isLiveText)
+        val cleanArtist = if (isLive) {
+            subParts.filter { it.isNotBlank() && !isLiveText(it) }
+                .joinToString(" • ")
+                .ifBlank { "Radio en vivo" }
+        } else {
+            rawSub
+        }
         val thumbs = item.optJSONObject("thumbnail")?.optJSONObject("musicThumbnailRenderer")?.optJSONObject("thumbnail")?.optJSONArray("thumbnails")
+        val thumbUrl = thumbs?.optJSONObject(thumbs.length() - 1)?.optString("url")?.let { YtMusic.upgradeThumbnailUrl(it) }
+        if (isLive) YtMusic.markLiveVideo(videoId)
         return YtTrack(
-            url = "$ORIGIN/watch?v=$videoId", title = title, artist = runsText(cols.optJSONObject(1)),
-            durationSec = parseDuration(duration), thumbnail = thumbs?.optJSONObject(thumbs.length() - 1)?.optString("url")
+            url = "$ORIGIN/watch?v=$videoId",
+            title = title,
+            artist = cleanArtist,
+            durationSec = if (isLive) 0L else parseDuration(duration),
+            thumbnail = thumbUrl,
+            isLive = isLive
         )
     }
 

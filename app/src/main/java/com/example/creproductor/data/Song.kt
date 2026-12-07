@@ -89,5 +89,6 @@ fun Song.toYtTrack(): YtTrack = YtTrack(
     title = title,
     artist = artist,
     durationSec = (duration / 1000),
-    thumbnail = albumArtUri?.toString()
+    thumbnail = albumArtUri?.toString(),
+    isLive = isYoutube && (duration <= 0L || YtMusic.isLiveUrl(contentUri.toString()))
 )

@@ -336,10 +336,14 @@ private fun YtPlaylistTrackItem(
         MaterialTheme.colorScheme.background
     }
 
-    val durationText = remember (track.durationSec) {
-        val min = TimeUnit.SECONDS.toMinutes(track.durationSec)
-        val sec = track.durationSec % 60
-        String.format(Locale.getDefault(), "%d:%02d", min, sec)
+    val isLive = track.isLive || YtMusic.isLiveUrl(track.url)
+    val durationText = remember(track.durationSec) {
+        if (track.durationSec <= 0L) ""
+        else {
+            val min = TimeUnit.SECONDS.toMinutes(track.durationSec)
+            val sec = track.durationSec % 60
+            String.format(Locale.getDefault(), "%d:%02d", min, sec)
+        }
     }
 
     Row(
@@ -356,8 +360,8 @@ private fun YtPlaylistTrackItem(
                 .clip(MaterialTheme.shapes.extraSmall)
                 .background(MaterialTheme.colorScheme.surfaceVariant),
             contentAlignment = Alignment.Center
-        ){
-            if (!track.thumbnail.isNullOrBlank()){
+        ) {
+            if (!track.thumbnail.isNullOrBlank()) {
                 AsyncImage(
                     model = ImageRequest.Builder(LocalContext.current)
                         .data(track.thumbnail)
@@ -369,7 +373,7 @@ private fun YtPlaylistTrackItem(
                     modifier = Modifier.fillMaxSize(),
                     contentScale = ContentScale.Crop
                 )
-            }else{
+            } else {
                 Icon(
                     imageVector = Icons.Default.MusicNote,
                     contentDescription = null,
@@ -395,17 +399,38 @@ private fun YtPlaylistTrackItem(
                 overflow = TextOverflow.Ellipsis
             )
 
-            val artistText = YtMusic.cleanArtist(track.artist).ifBlank { "Youtube Music" }
+            val artistText = YtMusic.cleanArtist(track.artist).ifBlank {
+                if (isLive) tr("Radio en vivo") else "YouTube Music"
+            }
 
-            Text(
-                text = "$artistText • $durationText",
-                style = MaterialTheme.typography.bodySmall,
-                color = MaterialTheme.colorScheme.onSurfaceVariant,
-                maxLines = 1,
-                overflow = TextOverflow.Ellipsis
-            )
+            Row(
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(6.dp)
+            ) {
+                if (isLive) {
+                    androidx.compose.material3.Surface(
+                        color = MaterialTheme.colorScheme.errorContainer,
+                        shape = androidx.compose.foundation.shape.RoundedCornerShape(4.dp)
+                    ) {
+                        Text(
+                            text = tr("EN VIVO"),
+                            style = MaterialTheme.typography.labelSmall,
+                            fontWeight = FontWeight.Bold,
+                            color = MaterialTheme.colorScheme.onErrorContainer,
+                            maxLines = 1,
+                            modifier = Modifier.padding(horizontal = 5.dp, vertical = 1.dp)
+                        )
+                    }
+                }
+                Text(
+                    text = if (isLive || durationText.isEmpty()) artistText else "$artistText • $durationText",
+                    style = MaterialTheme.typography.bodySmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis
+                )
+            }
         }
-
         if (isSelected){
             PlayingEqualizerIcon(
                 color = MaterialTheme.colorScheme.primary,

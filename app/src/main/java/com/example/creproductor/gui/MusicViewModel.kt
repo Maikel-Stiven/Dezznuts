@@ -149,7 +149,11 @@ private const val MAX_DELETED_PLAYLISTS = 10
 /** Extras del MediaItem de YouTube Music: permiten reconstruir la canción desde la sesión de medios. */
 private const val YT_EXTRA_URL = "yt_url"
 private const val YT_EXTRA_DURATION_MS = "yt_duration_ms"
+private const val YT_EXTRA_IS_LIVE = "yt_is_live"
 
+/** Indica si la pista de YouTube Music corresponde a una transmisión o radio en vivo. */
+val Song.isLive: Boolean
+    get() = isYoutube && (album == "Radio en vivo" || YtMusic.isLiveUrl(contentUri.toString()))
 class MusicViewModel (application: Application) : AndroidViewModel(application) {
 
     private val scanner = MediaStoreScanner(application.applicationContext)
@@ -247,8 +251,8 @@ class MusicViewModel (application: Application) : AndroidViewModel(application) 
 
 
     // Estado y persistencia exclusiva de listas de YT Music
-    private val _ytPlaylists = MutableStateFlow<List<com.example.creproductor.data.YtPlaylist>>(emptyList())
-    val ytPlaylists: StateFlow<List<com.example.creproductor.data.YtPlaylist>> = _ytPlaylists.asStateFlow()
+    private val _ytPlaylists = MutableStateFlow<List<YtPlaylist>>(emptyList())
+    val ytPlaylists: StateFlow<List<YtPlaylist>> = _ytPlaylists.asStateFlow()
 
     private val MAX_YT_QUEUE_SIZE = 100
     private val _appStyle = MutableStateFlow(
@@ -562,21 +566,40 @@ class MusicViewModel (application: Application) : AndroidViewModel(application) 
                         }
                     }
 
+                    override fun onTimelineChanged(timeline: androidx.media3.common.Timeline, reason: Int) {
+                        if (controller.isCurrentMediaItemLive) {
+                            _currentSong.value?.takeIf { it.isYoutube && !it.isLive }?.let { s ->
+                                val updated = s.copy(duration = 0L, album = "Radio en vivo")
+                                _currentSong.value = updated
+                                _currentQueue.value = _currentQueue.value.map { if (it.id == s.id) updated else it }
+                            }
+                        }
+                    }
+
                     override fun onPlaybackStateChanged(playbackState: Int) {
                         if (playbackState == Player.STATE_READY) {
                             consecutiveErrors = 0
-                            // Las canciones del inicio de YT llegan sin duración: la del archivo, para que se pueda adelantar.
-                            val d = mediaController?.duration ?: C.TIME_UNSET
-                            _currentSong.value?.takeIf { it.isYoutube && it.duration <= 0 && d != C.TIME_UNSET && d > 0 }?.let { s ->
-                                val updated = s.copy(duration = d)
-                                _currentSong.value = updated
-                                _currentQueue.value = _currentQueue.value.map { if (it.id == s.id) updated else it }
+                            val isLivePlayback = controller.isCurrentMediaItemLive ||
+                                    _currentSong.value?.let { it.isLive || YtMusic.isLiveUrl(it.contentUri.toString()) } == true
+                            if (isLivePlayback) {
+                                _currentSong.value?.takeIf { it.isYoutube && (!it.isLive || it.duration > 0L) }?.let { s ->
+                                    val updated = s.copy(duration = 0L, album = "Radio en vivo")
+                                    _currentSong.value = updated
+                                    _currentQueue.value = _currentQueue.value.map { if (it.id == s.id) updated else it }
+                                }
+                            } else {
+                                // Las canciones del inicio de YT llegan sin duración: la del archivo, para que se pueda adelantar.
+                                val d = mediaController?.duration ?: C.TIME_UNSET
+                                _currentSong.value?.takeIf { it.isYoutube && it.duration <= 0 && d != C.TIME_UNSET && d > 0 }?.let { s ->
+                                    val updated = s.copy(duration = d)
+                                    _currentSong.value = updated
+                                    _currentQueue.value = _currentQueue.value.map { if (it.id == s.id) updated else it }
+                                }
                             }
                         }
                         if (playbackState == Player.STATE_ENDED) {
                             _isPlaying.value = false
                             persistPosition()
-
                         }
                     }
 
@@ -615,6 +638,7 @@ class MusicViewModel (application: Application) : AndroidViewModel(application) 
                         // AUTO, SEEK y REPEAT sí son movimientos reales.
                         if (reason != Player.MEDIA_ITEM_TRANSITION_REASON_PLAYLIST_CHANGED) persistPosition()
                     }
+
                 })
                 // El servicio sobrevive a deslizar la app fuera de recientes y puede seguir sonando.
                 restoreCurrentFromController(controller)
@@ -846,6 +870,7 @@ class MusicViewModel (application: Application) : AndroidViewModel(application) 
     }
 
     fun seekTo(positionMs: Long) {
+        if (_currentSong.value?.isLive == true) return
         // Marca el inicio de la medición para la traza de PlaybackDiagnostics.
         PlaybackDiagnostics.markSeekRequest(positionMs)
         _currentPositionMs.value = positionMs
@@ -981,14 +1006,15 @@ class MusicViewModel (application: Application) : AndroidViewModel(application) 
             if (!customQueue.isNullOrEmpty() && customQueue.all { it.isYoutube }) {
                 val ytTracks = customQueue.map { s ->
                     val thumbStr = s.albumArtUri?.toString()
-                   YtTrack(
+                    YtTrack(
                         url = s.contentUri.toString(),
                         title = s.title,
                         artist = s.artist,
-                        durationSec = s.duration / 1000,
+                        durationSec = if (s.isLive) 0L else s.duration / 1000,
                         thumbnail = thumbStr,
-                        album = s.album.takeUnless { it == "YouTube Music" },
-                        isVideo = YtMusic.isVideoThumbnailUrl(thumbStr)
+                        album = s.album.takeUnless { it == "YouTube Music" || it == "Radio en vivo" },
+                        isVideo = YtMusic.isVideoThumbnailUrl(thumbStr),
+                        isLive = s.isLive
                     )
                 }
                 val index = customQueue.indexOfFirst { it.id == song.id }.coerceAtLeast(0)
@@ -1002,10 +1028,11 @@ class MusicViewModel (application: Application) : AndroidViewModel(application) 
                         url = song.contentUri.toString(),
                         title = song.title,
                         artist = song.artist,
-                        durationSec = song.duration / 1000,
+                        durationSec = if (song.isLive) 0L else song.duration / 1000,
                         thumbnail = thumbStr,
-                        album = song.album.takeUnless { it == "YouTube Music" },
-                        isVideo = YtMusic.isVideoThumbnailUrl(thumbStr)
+                        album = song.album.takeUnless { it == "YouTube Music" || it == "Radio en vivo" },
+                        isVideo = YtMusic.isVideoThumbnailUrl(thumbStr),
+                        isLive = song.isLive
                     )
                 )
                 return
@@ -1055,17 +1082,17 @@ class MusicViewModel (application: Application) : AndroidViewModel(application) 
 
     fun loadYtPlaylists() {
         val raw = prefs.getString("yt_saved_playlists", "") ?: ""
-        _ytPlaylists.value = com.example.creproductor.data.YtPlaylistSerializer.decode(raw)
+        _ytPlaylists.value = YtPlaylistSerializer.decode(raw)
     }
 
-    private fun saveYtPlaylists(list: List<com.example.creproductor.data.YtPlaylist>) {
+    private fun saveYtPlaylists(list: List<YtPlaylist>) {
         _ytPlaylists.value = list
-        prefs.edit().putString("yt_saved_playlists", com.example.creproductor.data.YtPlaylistSerializer.encode(list)).apply()
+        prefs.edit().putString("yt_saved_playlists", YtPlaylistSerializer.encode(list)).apply()
     }
 
     fun createYtPlaylist(name: String) {
         if (name.isBlank()) return
-        val updated = _ytPlaylists.value + com.example.creproductor.data.YtPlaylist(name = name)
+        val updated = _ytPlaylists.value + YtPlaylist(name = name)
         saveYtPlaylists(updated)
     }
 
@@ -1076,7 +1103,7 @@ class MusicViewModel (application: Application) : AndroidViewModel(application) 
         saveYtPlaylists(updated)
     }
 
-    fun addTrackToYtPlaylist(playlistId: String, track: com.example.creproductor.data.YtTrack) {
+    fun addTrackToYtPlaylist(playlistId: String, track: YtTrack) {
         val updated = _ytPlaylists.value.map { playlist ->
             if (playlist.id == playlistId) {
                 if (playlist.tracks.any { it.url == track.url }) playlist
@@ -1103,11 +1130,16 @@ class MusicViewModel (application: Application) : AndroidViewModel(application) 
     // ponytail: una descarga a la vez y solo mientras vive el proceso; WorkManager si hacen falta listas enormes.
     private val downloadLock = kotlinx.coroutines.sync.Mutex()
 
-    fun downloadYt(tracks: List<com.example.creproductor.data.YtTrack>) {
+    fun downloadYt(tracks: List<YtTrack>) {
         val app = getApplication<Application>()
+        val downloadable = tracks.filterNot { it.isLive || YtMusic.isLiveUrl(it.url) }
+        if (downloadable.isEmpty()) {
+            toast("Las transmisiones en vivo no se pueden descargar")
+            return
+        }
         if (_ytPlaylists.value.none { it.id == YtOffline.PLAYLIST_ID })
-            saveYtPlaylists(listOf(com.example.creproductor.data.YtPlaylist(YtOffline.PLAYLIST_ID, com.example.creproductor.i18n.I18n.tr(app, "Descargadas"))) + _ytPlaylists.value)
-        val pending = tracks.filter { it.url !in _ytDownloading.value && !YtOffline.isDownloaded(app, it.url) }
+            saveYtPlaylists(listOf(YtPlaylist(YtOffline.PLAYLIST_ID, com.example.creproductor.i18n.I18n.tr(app, "Descargadas"))) + _ytPlaylists.value)
+        val pending = downloadable.filter { it.url !in _ytDownloading.value && !YtOffline.isDownloaded(app, it.url) }
         pending.forEach { addTrackToYtPlaylist(YtOffline.PLAYLIST_ID, it) }
         if (pending.isEmpty()) { toast("Ya está descargada"); return }
         _ytDownloading.value = _ytDownloading.value + pending.associate { it.url to 0f }
@@ -1137,7 +1169,7 @@ class MusicViewModel (application: Application) : AndroidViewModel(application) 
     fun deleteYtDownload(url: String) = removeTrackFromYtPlaylist(YtOffline.PLAYLIST_ID, url)
 
     private var isStaticQueue = false
-    fun playYtPlaylist(playlist: com.example.creproductor.data.YtPlaylist, startIndex: Int = 0){
+    fun playYtPlaylist(playlist: YtPlaylist, startIndex: Int = 0){
         if (playlist.tracks.isNotEmpty()){
             playYtQueue(playlist.tracks, startIndex, isStatic = true)
         }
@@ -1156,6 +1188,7 @@ class MusicViewModel (application: Application) : AndroidViewModel(application) 
         track: YtTrack,
         meta: RemoteMetaDataResult?
     ): Song {
+        val live = track.isLive || YtMusic.isLiveUrl(track.url)
         val trackThumb = track.thumbnail?.takeIf { it.isNotBlank() }
         val isVideoThumb = track.isVideo || YtMusic.isVideoThumbnailUrl(trackThumb)
         val resolvedCover = if (!isVideoThumb && trackThumb != null) trackThumb else (meta?.highResCoverUrl ?: trackThumb)
@@ -1163,8 +1196,8 @@ class MusicViewModel (application: Application) : AndroidViewModel(application) 
             id = -(1L shl 62) - (track.url.hashCode().toLong() and 0xFFFFFFFFL),
             title = YtMusic.cleanTitle(track.title, track.artist),
             artist = YtMusic.cleanArtist(track.artist),
-            album = track.album?.takeIf { it.isNotBlank() } ?: meta?.album?.takeIf { it.isNotBlank() } ?: "YouTube Music",
-            duration = track.durationSec * 1000,
+            album = if (live) "Radio en vivo" else (track.album?.takeIf { it.isNotBlank() } ?: meta?.album?.takeIf { it.isNotBlank() } ?: "YouTube Music"),
+            duration = if (live) 0L else track.durationSec * 1000,
             contentUri = Uri.parse(track.url),
             albumArtUri = resolvedCover?.let(Uri::parse),
             genre = "YouTube Music"
@@ -1190,6 +1223,7 @@ class MusicViewModel (application: Application) : AndroidViewModel(application) 
             .setExtras(Bundle().apply {
                 putString(YT_EXTRA_URL, song.contentUri.toString())
                 putLong(YT_EXTRA_DURATION_MS, song.duration)
+                putBoolean(YT_EXTRA_IS_LIVE, song.isLive)
             })
             .build())
         .build()
@@ -1204,13 +1238,17 @@ class MusicViewModel (application: Application) : AndroidViewModel(application) 
         val meta = item.mediaMetadata
         val title = meta.title?.toString()?.takeIf { it.isNotBlank() } ?: return null
         val extras = meta.extras
-        val duration = extras?.getLong(YT_EXTRA_DURATION_MS, 0L)?.takeIf { it > 0L } ?: durationFallbackMs
         val url = extras?.getString(YT_EXTRA_URL) ?: item.localConfiguration?.uri?.toString().orEmpty()
+        val albumTitle = meta.albumTitle?.toString()?.takeIf { it.isNotBlank() } ?: "YouTube Music"
+        val isLive = extras?.getBoolean(YT_EXTRA_IS_LIVE, false) == true ||
+                albumTitle == "Radio en vivo" ||
+                YtMusic.isLiveUrl(url)
+        val duration = if (isLive) 0L else (extras?.getLong(YT_EXTRA_DURATION_MS, 0L)?.takeIf { it > 0L } ?: durationFallbackMs)
         return Song(
             id = id,
             title = title,
             artist = meta.artist?.toString().orEmpty(),
-            album = meta.albumTitle?.toString()?.takeIf { it.isNotBlank() } ?: "YouTube Music",
+            album = if (isLive) "Radio en vivo" else albumTitle,
             duration = duration,
             contentUri = Uri.parse(url),
             albumArtUri = meta.artworkUri,
@@ -1278,12 +1316,17 @@ class MusicViewModel (application: Application) : AndroidViewModel(application) 
      * si es la última de la cola, se añade la siguiente recomendada por YouTube (la dirección ya la pidió el servicio,
      * así que sale de la caché de [YtMusic]).
      */
+
     private fun ytContinue(song: Song) {
         ytMetaJob?.cancel()
-        ytWarmNext(song) // antes que la portada: iTunes va en fila y no debe retrasar la siguiente
+        ytWarmNext(song) // prepara la siguiente pista de la radio aunque la actual sea un directo
         ytMetaJob = viewModelScope.launch {
             val url = song.contentUri.toString()
-            launch { ytAppendRecommendation(song, url) } // en paralelo: no espera a la portada
+            launch { ytAppendRecommendation(song, url) } // sigue extendiendo la cola al llegar al final
+
+            // Para directos no buscamos metadata/álbum en iTunes ni pisamos "Radio en vivo"
+            if (song.isLive) return@launch
+
             val meta = withContext(Dispatchers.IO) {
                 runCatching {
                     val currentArt = song.albumArtUri?.toString()
@@ -1316,21 +1359,25 @@ class MusicViewModel (application: Application) : AndroidViewModel(application) 
                 val i = q.indexOfFirst { it.id == song.id }
                 if (i != -1) { q[i] = updated; _currentQueue.value = q }
                 if (_currentSong.value?.id == song.id) _currentSong.value = updated
-                // Solo si cambia: reemplazar el ítem vuelve a avisar del cambio de canción y entraríamos en bucle.
                 if (i != -1 && i < controller.mediaItemCount && controller.getMediaItemAt(i).mediaId == song.id.toString() &&
                     controller.getMediaItemAt(i).mediaMetadata.artworkUri != updated.albumArtUri)
                     controller.replaceMediaItem(i, ytItem(updated))
             }
         }
     }
+
     private suspend fun ytAppendRecommendation(song: Song, url: String) {
         val app = getApplication<Application>()
         val queue = _currentQueue.value
         if (queue.lastOrNull()?.id != song.id || queue.size >= MAX_YT_QUEUE_SIZE ||
             !YtMusic.isAutoNext(app)) return
 
+        val fallbackQuery = if (song.isLive) {
+            buildLiveRadioFallbackQuery(song.title, song.artist)
+        } else null
+
         val batch = withContext(Dispatchers.IO) {
-            runCatching { YtMusic.fetchRadioQueue(url, limit = 49) }
+            runCatching { YtMusic.fetchRadioQueue(url, limit = 49, fallbackQuery = fallbackQuery) }
                 .getOrNull()
                 ?.takeIf { it.isNotEmpty() }
                 ?: runCatching { YtMusic.resolve(url).related }
@@ -1341,7 +1388,7 @@ class MusicViewModel (application: Application) : AndroidViewModel(application) 
         isStaticQueue = false
         val maxToAdd = (MAX_YT_QUEUE_SIZE - _currentQueue.value.size).coerceAtLeast(0)
         val filtered = batch.filter {
-            it.url !in ytPlayed && it.durationSec in 30..1200 && !sameTitle(it.title, song.title)
+            !it.isLive && it.url !in ytPlayed && it.durationSec in 30..1200 && !sameTitle(it.title, song.title)
         }.take(maxToAdd)
 
         if (filtered.isEmpty()) return
@@ -1361,12 +1408,12 @@ class MusicViewModel (application: Application) : AndroidViewModel(application) 
         val next = q.getOrNull(q.indexOfFirst { it.id == current.id } + 1)?.takeIf { it.isYoutube } ?: return
         val app = getApplication<Application>()
         viewModelScope.launch(Dispatchers.IO) {
-            val metered = com.example.creproductor.data.YtMusic.saveData(app)
-            runCatching { com.example.creproductor.data.YtMusic.resolve(next.contentUri.toString(), metered) }
+            val metered = YtMusic.saveData(app)
+            runCatching { YtMusic.resolve(next.contentUri.toString(), metered) }
         }
     }
 
-    fun playYt(track: com.example.creproductor.data.YtTrack) {
+    fun playYt(track: YtTrack) {
         ytRadioJob?.cancel()
         isStaticQueue = false
         ytPlayed.clear()
@@ -1376,14 +1423,19 @@ class MusicViewModel (application: Application) : AndroidViewModel(application) 
         playYtTrackAtIndex(0)
 
         val app = getApplication<Application>()
-        if (!com.example.creproductor.data.YtMusic.isAutoNext(app)) return
+        if (!YtMusic.isAutoNext(app)) return
+
+        val isLiveTrack = track.isLive || YtMusic.isLiveUrl(track.url)
+        val fallbackQuery = if (isLiveTrack) {
+            buildLiveRadioFallbackQuery(track.title, track.artist)
+        } else null
 
         ytRadioJob = viewModelScope.launch {
-            val batch = withContext(Dispatchers.IO){
-                runCatching { com.example.creproductor.data.YtMusic.fetchRadioQueue(track.url, limit = 49) }
+            val batch = withContext(Dispatchers.IO) {
+                runCatching { YtMusic.fetchRadioQueue(track.url, limit = 49, fallbackQuery = fallbackQuery) }
                     .getOrNull()
                     ?.takeIf { it.isNotEmpty() }
-                    ?: runCatching { com.example.creproductor.data.YtMusic.resolve(track.url).related }
+                    ?: runCatching { YtMusic.resolve(track.url).related }
                         .getOrDefault(emptyList())
             }
             if (batch.isEmpty() || isStaticQueue) return@launch
@@ -1391,7 +1443,7 @@ class MusicViewModel (application: Application) : AndroidViewModel(application) 
 
             val maxToAdd = (MAX_YT_QUEUE_SIZE - _currentQueue.value.size).coerceAtLeast(0)
             val filtered = batch.filter {
-                it.url !in ytPlayed && it.durationSec in 30..1200 && !sameTitle(it.title, track.title)
+                !it.isLive && it.url !in ytPlayed && it.durationSec in 30..1200 && !sameTitle(it.title, track.title)
             }.take(maxToAdd)
 
             if (filtered.isEmpty()) return@launch
@@ -1402,18 +1454,29 @@ class MusicViewModel (application: Application) : AndroidViewModel(application) 
 
             _currentQueue.value = _currentQueue.value + newSongs
             controller.addMediaItems(newSongs.map(::ytItem))
-            android.util.Log.i("DezzYt", "Cola cargada en lote: +${newSongs.size} canciones")
+            Log.i("DezzYt", "Cola cargada en lote: +${newSongs.size} canciones")
             _currentSong.value?.let { ytWarmNext(it) }
         }
     }
-
+    private fun buildLiveRadioFallbackQuery(title: String, artist: String): String {
+        val cleanTitle = title
+            .replace(Regex("(?i)\\b(24/7|en vivo|en directo|live stream|live radio|radio en vivo|live)\\b"), " ")
+            .replace(Regex("[|\\[\\]()•-]+"), " ")
+            .replace(Regex("\\s+"), " ")
+            .trim()
+        val cleanArtist = artist.takeUnless {
+            it.equals("Radio en vivo", ignoreCase = true) ||
+                    it.equals("Artista desconocido", ignoreCase = true)
+        }.orEmpty()
+        return listOf(cleanTitle, cleanArtist).filter { it.isNotBlank() }.joinToString(" ")
+    }
 
     fun markYtNotInterested(song: Song, blockArtist: Boolean = false){
         if (!song.isYoutube) return
         val app = getApplication<Application>()
-        com.example.creproductor.data.YtMusic.blockTrack(app, song.contentUri.toString())
+       YtMusic.blockTrack(app, song.contentUri.toString())
         if (blockArtist) {
-            com.example.creproductor.data.YtMusic.blockArtist(app, song.artist)
+           YtMusic.blockArtist(app, song.artist)
         }
         pruneBlockedFromQueue(extraSongId = song.id)
         toast(
@@ -1423,11 +1486,11 @@ class MusicViewModel (application: Application) : AndroidViewModel(application) 
     }
 
 
-    fun markYtTrackNotInterested(track: com.example.creproductor.data.YtTrack, blockArtist: Boolean = false){
+    fun markYtTrackNotInterested(track: YtTrack, blockArtist: Boolean = false){
         val app = getApplication<Application>()
-        com.example.creproductor.data.YtMusic.blockTrack(app, track.url)
+      YtMusic.blockTrack(app, track.url)
         if (blockArtist){
-            com.example.creproductor.data.YtMusic.blockArtist(app, track.artist)
+            YtMusic.blockArtist(app, track.artist)
         }
         pruneBlockedFromQueue()
         toast(
@@ -1440,7 +1503,7 @@ class MusicViewModel (application: Application) : AndroidViewModel(application) 
         val removeIds = _currentQueue.value.filter { item ->
             item.isYoutube && (
                     item.id == extraSongId ||
-                            com.example.creproductor.data.YtMusic.isBlocked(item.contentUri.toString(), item.artist)
+                            YtMusic.isBlocked(item.contentUri.toString(), item.artist)
                     )
         }.mapTo(HashSet()) { it.id }
 
@@ -2040,7 +2103,7 @@ class MusicViewModel (application: Application) : AndroidViewModel(application) 
         savePlaylists(updated)
     }
 
-    fun playYtQueue(tracks: List<com.example.creproductor.data.YtTrack>, startIndex: Int = 0, isStatic: Boolean = true){
+    fun playYtQueue(tracks: List<YtTrack>, startIndex: Int = 0, isStatic: Boolean = true){
         ytRadioJob?.cancel()
 
         if (tracks.isEmpty() || startIndex !in tracks.indices) return

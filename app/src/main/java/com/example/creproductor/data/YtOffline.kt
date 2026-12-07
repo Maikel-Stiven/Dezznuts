@@ -12,6 +12,7 @@ import androidx.media3.datasource.cache.ContentMetadataMutations
 import androidx.media3.datasource.cache.NoOpCacheEvictor
 import androidx.media3.datasource.cache.SimpleCache
 import java.io.File
+import java.io.IOException
 
 /**
  * Canciones de YouTube Music guardadas a propósito para escucharlas sin internet. A diferencia de [YtAudioCache]
@@ -41,13 +42,17 @@ object YtOffline {
      * Por trozos de 1 MB: YouTube sirve rápido los pedidos cortos y frena los de archivo entero (a ritmo de reproducción).
      */
     fun download(context: Context, url: String, onProgress: (Float) -> Unit = {}) {
+        if (YtMusic.isLiveUrl(url)) throw IOException("No se puede descargar una transmisión en vivo")
+        val lruLen = ContentMetadata.getContentLength(YtAudioCache.get(context).getContentMetadata(url)).takeIf { it > 0 }
+        val resolved = YtMusic.resolve(url, YtMusic.saveData(context), lruLen)
+        if (resolved.isLive) throw IOException("No se puede descargar una transmisión en vivo")
+
         val c = cache(context)
         val source = CacheDataSource.Factory().setCache(c)
             .setUpstreamDataSourceFactory(YtAudioCache.lruFactory(context)).createDataSource()
         // El tamaño viene en la dirección de audio (clen): con pedidos por trozos la caché no lo sabría nunca.
         // Mismos argumentos que usa el reproductor, así sale el mismo stream (y lo que ya sonó se reaprovecha).
-        val lruLen = ContentMetadata.getContentLength(YtAudioCache.get(context).getContentMetadata(url)).takeIf { it > 0 }
-        val total = YtMusic.clen(YtMusic.resolve(url, YtMusic.saveData(context), lruLen).audioUrl)
+        val total = YtMusic.clen(resolved.audioUrl)
         if (total == null) {  // sin clen: de una vez (más lento, pero la caché aprende el tamaño al llegar al final)
             CacheWriter(source, DataSpec(Uri.parse(url)), null) { t, done, _ -> if (t > 0) onProgress(done.toFloat() / t) }.cache()
             return

@@ -10,9 +10,9 @@ import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.Add
+import androidx.compose.material.icons.filled.Album
 import androidx.compose.material.icons.filled.Download
 import androidx.compose.material.icons.filled.DownloadDone
-import androidx.compose.material.icons.filled.Album
 import androidx.compose.material.icons.filled.Person
 import androidx.compose.material.icons.filled.PlayArrow
 import androidx.compose.material.icons.outlined.NotInterested
@@ -34,6 +34,7 @@ import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import coil.compose.AsyncImage
+import com.example.creproductor.data.YtMusic
 import com.example.creproductor.data.YtTrack
 import com.example.creproductor.i18n.tr
 
@@ -54,6 +55,12 @@ fun YtTrackMenuSheet(
     onRemoveDownload: (YtTrack) -> Unit = {},
     onNotInterested: ((YtTrack, Boolean) -> Unit)? = null
 ) {
+    val isLive = track.isLive || YtMusic.isLiveUrl(track.url)
+    val validArtist = track.artist.trim()
+    val hasValidArtist = validArtist.isNotEmpty() &&
+            !validArtist.equals("Artista desconocido", ignoreCase = true) &&
+            !validArtist.equals("Radio en vivo", ignoreCase = true)
+
     ModalBottomSheet(onDismissRequest = onDismiss) {
         Column(
             modifier = Modifier
@@ -83,7 +90,7 @@ fun YtTrackMenuSheet(
                         overflow = TextOverflow.Ellipsis
                     )
                     Text(
-                        text = track.artist.ifEmpty { "YouTube Music" },
+                        text = track.artist.ifEmpty { if (isLive) tr("Radio en vivo") else "YouTube Music" },
                         style = MaterialTheme.typography.bodySmall,
                         color = MaterialTheme.colorScheme.onSurfaceVariant,
                         maxLines = 1,
@@ -104,26 +111,25 @@ fun YtTrackMenuSheet(
                 }
             )
 
-            if (onNotInterested != null){
+            if (onNotInterested != null) {
                 HorizontalDivider(modifier = Modifier.padding(vertical = 8.dp))
 
                 ListItem(
-                    headlineContent = {Text(tr("No me interesa esta canción"))},
-                    leadingContent = {Icon(Icons.Outlined.NotInterested, contentDescription = null)},
+                    headlineContent = { Text(tr("No me interesa esta canción")) },
+                    leadingContent = { Icon(Icons.Outlined.NotInterested, contentDescription = null) },
                     colors = ListItemDefaults.colors(containerColor = Color.Transparent),
-                    modifier = Modifier.clickable{
+                    modifier = Modifier.clickable {
                         onDismiss()
                         onNotInterested(track, false)
                     }
                 )
 
-                val cleanArtistName = track.artist.trim()
-                if (cleanArtistName.isNotEmpty() && !cleanArtistName.equals("Artista desconocido", ignoreCase = true)){
+                if (hasValidArtist) {
                     ListItem(
-                        headlineContent = {Text(tr("No me interesa este artista"))},
-                        leadingContent = {Icon(Icons.Outlined.PersonOff, contentDescription = null)},
+                        headlineContent = { Text(tr("No me interesa este artista")) },
+                        leadingContent = { Icon(Icons.Outlined.PersonOff, contentDescription = null) },
                         colors = ListItemDefaults.colors(containerColor = Color.Transparent),
-                        modifier = Modifier.clickable{
+                        modifier = Modifier.clickable {
                             onDismiss()
                             onNotInterested(track, true)
                         }
@@ -131,29 +137,30 @@ fun YtTrackMenuSheet(
                 }
             }
 
-            val validArtist = track.artist.trim()
-            if (validArtist.isNotEmpty() && !validArtist.equals("Artista desconocido", ignoreCase = true)){
+            if (hasValidArtist) {
                 ListItem(
-                    headlineContent = {Text(tr("Ir al artista"))},
-                    leadingContent = {Icon(Icons.Default.Person, contentDescription = null)},
+                    headlineContent = { Text(tr("Ir al artista")) },
+                    leadingContent = { Icon(Icons.Default.Person, contentDescription = null) },
                     colors = ListItemDefaults.colors(containerColor = Color.Transparent),
-                    modifier = Modifier.clickable{
+                    modifier = Modifier.clickable {
                         onDismiss()
                         onGoToArtist(validArtist)
                     }
                 )
             }
 
-            // Solo si quien abre el menú sabe llegar al álbum: un resultado de búsqueda no trae su id.
-            if (onGoToAlbum != null) ListItem(
-                headlineContent = { Text(tr("Ir al álbum")) },
-                leadingContent = { Icon(Icons.Default.Album, contentDescription = null) },
-                colors = ListItemDefaults.colors(containerColor = Color.Transparent),
-                modifier = Modifier.clickable {
-                    onDismiss()
-                    onGoToAlbum(track)
-                }
-            )
+            // Solo si quien abre el menú sabe llegar al álbum: un resultado de búsqueda o un directo no tienen álbum.
+            if (onGoToAlbum != null && !isLive) {
+                ListItem(
+                    headlineContent = { Text(tr("Ir al álbum")) },
+                    leadingContent = { Icon(Icons.Default.Album, contentDescription = null) },
+                    colors = ListItemDefaults.colors(containerColor = Color.Transparent),
+                    modifier = Modifier.clickable {
+                        onDismiss()
+                        onGoToAlbum(track)
+                    }
+                )
+            }
 
             ListItem(
                 headlineContent = { Text(tr("Agregar a la playlist")) },
@@ -164,15 +171,18 @@ fun YtTrackMenuSheet(
                     onAddToPlaylist(track)
                 }
             )
-            if (onDownload != null) ListItem(
-                headlineContent = { Text(tr(if (downloaded) "Quitar descarga" else "Descargar para escuchar sin conexión")) },
-                leadingContent = { Icon(if (downloaded) Icons.Default.DownloadDone else Icons.Default.Download, contentDescription = null) },
-                colors = ListItemDefaults.colors(containerColor = Color.Transparent),
-                modifier = Modifier.clickable {
-                    onDismiss()
-                    if (downloaded) onRemoveDownload(track) else onDownload(track)
-                }
-            )
+
+            if (onDownload != null && (!isLive || downloaded)) {
+                ListItem(
+                    headlineContent = { Text(tr(if (downloaded) "Quitar descarga" else "Descargar para escuchar sin conexión")) },
+                    leadingContent = { Icon(if (downloaded) Icons.Default.DownloadDone else Icons.Default.Download, contentDescription = null) },
+                    colors = ListItemDefaults.colors(containerColor = Color.Transparent),
+                    modifier = Modifier.clickable {
+                        onDismiss()
+                        if (downloaded) onRemoveDownload(track) else onDownload(track)
+                    }
+                )
+            }
         }
     }
 }
