@@ -21,7 +21,7 @@ import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.sync.Semaphore
 import kotlinx.coroutines.sync.withPermit
 import kotlinx.coroutines.withContext
-import okio.Buffer
+import okio.Path.Companion.toOkioPath
 
 /**
  * Modelo de imagen para Coil. Dos canciones del mismo álbum comparten [cacheKey] (el id de álbum),
@@ -63,41 +63,70 @@ class SongCoverFetcher(
     override suspend fun fetch(): FetchResult? = withContext(Dispatchers.IO) {
         if (missingMarker().exists()) return@withContext null
 
-        // Una canción remota (YouTube) no tiene archivo que abrir: el retriever iría a la red sin control.
         val remote = model.contentUri.scheme.let { it == "http" || it == "https" } || model.albumArtUri?.scheme == "https"
-        val bytes = readFromCache() ?: readFromWeb() ?: readFromMediaStore() ?: if (remote) null else extractAndCache()
-        if (bytes == null) {
-            // Sin arte: se recuerda para no volver a abrir el archivo en cada aparición. Lo remoto no: sin red falla
-            // ahora y con red funcionará.
-            if (!remote) runCatching { missingMarker().apply { parentFile?.mkdirs() }.writeText("") }
-            return@withContext null
+        val file = cacheFile()
+
+        if (!file.isFile || file.length() == 0L) {
+            val bytes = readFromWeb() ?: readFromMediaStore() ?: if (remote) null else extractRawBytes()
+            if (bytes == null) {
+                if (!remote) runCatching { missingMarker().apply { parentFile?.mkdirs() }.writeText("") }
+                return@withContext null
+            }
+            writeNormalizedToCache(file, bytes)
         }
+
+        if (!file.isFile || file.length() == 0L) return@withContext null
+
         SourceResult(
-            source = ImageSource(Buffer().write(bytes), context),
-            mimeType = "image/jpeg",
+            source = ImageSource(file = file.toOkioPath(), diskCacheKey = model.cacheKey),
+            mimeType = null,
             dataSource = DataSource.DISK
         )
     }
 
-    private fun readFromCache(): ByteArray? {
-        val file = cacheFile()
-        if (!file.isFile || file.length() == 0L) return null
-        return runCatching { file.readBytes() }.getOrNull()
+    private fun writeNormalizedToCache(target: File, rawBytes: ByteArray) {
+        runCatching {
+            target.parentFile?.mkdirs()
+            val tmp = File(target.parentFile, "${target.name}.tmp")
+            val bounds = android.graphics.BitmapFactory.Options().apply { inJustDecodeBounds = true }
+            android.graphics.BitmapFactory.decodeByteArray(rawBytes, 0, rawBytes.size, bounds)
+
+            val maxSide = maxOf(bounds.outWidth, bounds.outHeight)
+            if (maxSide > 1024) {
+                var sample = 1
+                while (maxSide / (sample * 2) >= 1024) sample *= 2
+                val opts = android.graphics.BitmapFactory.Options().apply { inSampleSize = sample }
+                val bmp = android.graphics.BitmapFactory.decodeByteArray(rawBytes, 0, rawBytes.size, opts)
+                if (bmp != null) {
+                    tmp.outputStream().use { bmp.compress(android.graphics.Bitmap.CompressFormat.JPEG, 88, it) }
+                    bmp.recycle()
+                } else {
+                    tmp.writeBytes(rawBytes)
+                }
+            } else {
+                tmp.writeBytes(rawBytes)
+            }
+
+            if (!tmp.renameTo(target)) {
+                target.delete()
+                tmp.renameTo(target)
+            }
+        }
     }
 
-    /** Miniatura de YouTube Music (https): se descarga una vez y queda en el mismo caché que las demás. */
+    /** Miniatura de YouTube Music (https): se descarga y se normaliza en el mismo caché. */
     private fun readFromWeb(): ByteArray? {
         val raw = model.albumArtUri?.takeIf { it.scheme == "https" }?.toString() ?: return null
         val upgraded = YtMusic.upgradeThumbnailUrl(raw)
         val candidates = buildList {
             add(upgraded)
-            if (upgraded.contains("/maxresdefault.")){
+            if (upgraded.contains("/maxresdefault.")) {
                 add(upgraded.replace("/maxresdefault.", "/sddefault."))
                 add(upgraded.replace("/maxresdefault.", "/hqdefault."))
             }
             if (upgraded != raw) add(raw)
         }.distinct()
-        val bytes = candidates.firstNotNullOfOrNull { candidateUrl ->
+        return candidates.firstNotNullOfOrNull { candidateUrl ->
             runCatching {
                 val c = java.net.URL(candidateUrl).openConnection() as java.net.HttpURLConnection
                 try {
@@ -105,10 +134,7 @@ class SongCoverFetcher(
                     if (c.responseCode == 200) c.inputStream.use { it.readBytes() } else null
                 } finally { c.disconnect() }
             }.getOrNull()?.takeIf { it.isNotEmpty() }
-        } ?: return  null
-
-        runCatching { cacheFile().apply { parentFile?.mkdirs() }.writeBytes(bytes) }
-        return bytes
+        }
     }
 
     private fun readFromMediaStore(): ByteArray? {
@@ -118,30 +144,15 @@ class SongCoverFetcher(
         }.getOrNull()?.takeIf { it.isNotEmpty() }
     }
 
-    private suspend fun extractAndCache(): ByteArray? = extractionLimit.withPermit {
-        // Otro hilo pudo extraerla mientras se esperaba el permiso.
-        readFromCache()?.let { return@withPermit it }
-
+    private suspend fun extractRawBytes(): ByteArray? = extractionLimit.withPermit {
         val esFlac = model.mimeType.contains("flac", ignoreCase = true) ||
-            model.path.endsWith(".flac", ignoreCase = true)
+                model.path.endsWith(".flac", ignoreCase = true)
         val bytes = if (esFlac) {
-            // Android 9 no saca la imagen de un FLAC por MediaMetadataRetriever; se parsea el bloque.
             readFlacPicture()
         } else {
             readWithRetriever() ?: readFlacPicture()
-        }?.takeIf { it.isNotEmpty() } ?: return@withPermit null
-
-        val file = cacheFile()
-        runCatching {
-            file.parentFile?.mkdirs()
-            val tmp = File(file.parentFile, "${file.name}.tmp")
-            tmp.writeBytes(bytes)
-            if (!tmp.renameTo(file)) {
-                file.delete()
-                tmp.renameTo(file)
-            }
         }
-        bytes
+        bytes?.takeIf { it.isNotEmpty() }
     }
 
     private fun readWithRetriever(): ByteArray? = runCatching {
@@ -167,7 +178,6 @@ class SongCoverFetcher(
             SongCoverFetcher(context, data)
     }
 }
-
 /** Tamaño y limpieza del caché de carátulas extraídas (compartido con el diálogo de caché). */
 object SongCoverCache {
     private const val DIR = "covers_v2"

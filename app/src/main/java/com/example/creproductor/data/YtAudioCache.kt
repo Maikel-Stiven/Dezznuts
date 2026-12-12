@@ -21,8 +21,10 @@ import java.io.IOException
 
 @OptIn(UnstableApi::class)
 object YtAudioCache {
-    @Volatile private var cache: SimpleCache? = null
-    @Volatile private var db: StandaloneDatabaseProvider? = null
+    @Volatile
+    private var cache: SimpleCache? = null
+    @Volatile
+    private var db: StandaloneDatabaseProvider? = null
 
     internal fun database(context: Context): StandaloneDatabaseProvider = db ?: synchronized(this) {
         db ?: StandaloneDatabaseProvider(context.applicationContext).also { db = it }
@@ -40,6 +42,7 @@ object YtAudioCache {
     fun dataSourceFactory(context: Context): DataSource.Factory {
         val app = context.applicationContext
         val http = DefaultHttpDataSource.Factory()
+            .setUserAgent(YtMusic.USER_AGENT)
             .setConnectTimeoutMs(10_000)
             .setReadTimeoutMs(15_000)
             .setAllowCrossProtocolRedirects(true)
@@ -80,15 +83,17 @@ object YtAudioCache {
                 private var liveDs: DataSource? = null
                 private var active: DataSource? = null
 
-                private fun obtainLive(): DataSource = liveDs ?: liveUpstream.createDataSource().also { ds ->
-                    listeners.forEach { ds.addTransferListener(it) }
-                    liveDs = ds
-                }
+                private fun obtainLive(): DataSource =
+                    liveDs ?: liveUpstream.createDataSource().also { ds ->
+                        listeners.forEach { ds.addTransferListener(it) }
+                        liveDs = ds
+                    }
 
-                private fun obtainVod(): DataSource = vodDs ?: vodUpstream.createDataSource().also { ds ->
-                    listeners.forEach { ds.addTransferListener(it) }
-                    vodDs = ds
-                }
+                private fun obtainVod(): DataSource =
+                    vodDs ?: vodUpstream.createDataSource().also { ds ->
+                        listeners.forEach { ds.addTransferListener(it) }
+                        vodDs = ds
+                    }
 
                 override fun addTransferListener(transferListener: TransferListener) {
                     listeners.add(transferListener)
@@ -102,9 +107,13 @@ object YtAudioCache {
                         YtMusic.isLiveUrl(uriStr) -> true
                         isYtPage(uriStr) && !YtOffline.isDownloaded(app, uriStr) -> {
                             val metered = YtMusic.saveData(app)
-                            val cachedLen = ContentMetadata.getContentLength(get(app).getContentMetadata(uriStr))
+                            val cachedLen =
+                                ContentMetadata.getContentLength(get(app).getContentMetadata(uriStr))
                             val r = try {
-                                YtMusic.resolve(uriStr, metered, preferLength = cachedLen.takeIf { it > 0 })
+                                YtMusic.resolve(
+                                    uriStr,
+                                    metered,
+                                    preferLength = cachedLen.takeIf { it > 0 })
                             } catch (e: IOException) {
                                 throw e
                             } catch (e: Exception) {
@@ -112,6 +121,7 @@ object YtAudioCache {
                             }
                             r.isLive
                         }
+
                         else -> false
                     }
                     val ds = if (useLive) obtainLive() else obtainVod()
@@ -145,13 +155,19 @@ object YtAudioCache {
         val http = DefaultHttpDataSource.Factory()
             .setConnectTimeoutMs(10_000).setReadTimeoutMs(15_000)
             .setAllowCrossProtocolRedirects(true)
+            .setUserAgent(YtMusic.USER_AGENT)
         val resolving = ResolvingDataSource.Factory(http) { spec ->
             val page = spec.uri.toString()
             if (!isYtPage(page)) return@Factory spec
             val metered = YtMusic.saveData(app)
             val cachedLen = ContentMetadata.getContentLength(get(app).getContentMetadata(page))
-            val r = try { YtMusic.resolve(page, metered, preferLength = cachedLen.takeIf { it > 0 }) }
-            catch (e: IOException) { throw e } catch (e: Exception) { throw IOException(e) }
+            val r = try {
+                YtMusic.resolve(page, metered, preferLength = cachedLen.takeIf { it > 0 })
+            } catch (e: IOException) {
+                throw e
+            } catch (e: Exception) {
+                throw IOException(e)
+            }
             spec.withUri(Uri.parse(r.audioUrl))
         }
         return CacheDataSource.Factory()
@@ -159,7 +175,49 @@ object YtAudioCache {
             .setUpstreamDataSourceFactory(resolving)
             .setFlags(CacheDataSource.FLAG_IGNORE_CACHE_ON_ERROR)
     }
-
     fun isYtPage(url: String) =
         url.startsWith("https://music.youtube.com/watch") || url.startsWith("https://www.youtube.com/watch")
+
+    internal const val VIDEO_MARKER = "__yt_video=1"
+
+    fun withVideoMarker(url: String): String =
+        if (url.contains(VIDEO_MARKER)) url
+        else if (url.contains("?")) "$url&$VIDEO_MARKER" else "$url?$VIDEO_MARKER"
+
+    fun stripVideoMarker(url: String): String =
+        url.replace("&$VIDEO_MARKER", "").replace("?$VIDEO_MARKER", "")
+
+    fun videoDataSourceFactory(context: Context): DataSource.Factory{
+        val app = context.applicationContext
+        val http = DefaultHttpDataSource.Factory()
+            .setUserAgent(YtMusic.USER_AGENT)
+            .setConnectTimeoutMs(10_000)
+            .setReadTimeoutMs(15_000)
+            .setAllowCrossProtocolRedirects(true)
+            .setDefaultRequestProperties(
+                mapOf(
+                    "Origin" to "https://youtube.com",
+                    "Referer" to "https://youtube.com"
+                )
+            )
+
+        val resolver = ResolvingDataSource.Resolver { spec ->
+            val raw = spec.uri.toString()
+            val cleanPage = stripVideoMarker(raw)
+            if (!isYtPage(cleanPage)) return@Resolver spec
+            val metered = YtMusic.saveData(app)
+            val maxH = YtMusic.getVideoQuality(app).effectiveHeight(metered)
+            val r = try {
+                YtMusic.resolve(cleanPage, metered, maxVideoHeight = maxH)
+            } catch (e: IOException) {
+                throw e
+            } catch (e: Exception) {
+                throw IOException(e)
+            }
+            val videoUrl = r.videoUrl ?: throw IOException("Sin video disponible")
+            spec.withUri(Uri.parse(videoUrl))
+        }
+
+        return DefaultDataSource.Factory(app, ResolvingDataSource.Factory(http, resolver))
+    }
 }

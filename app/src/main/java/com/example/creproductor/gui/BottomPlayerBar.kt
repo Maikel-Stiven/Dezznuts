@@ -67,9 +67,11 @@ fun BottomPlayerBar(
                 .padding(start = 8.dp, end = 10.dp, top = 8.dp, bottom = 8.dp),
             verticalAlignment = Alignment.CenterVertically
         ) {
+            val isWideThumb = song.isVideoTrack || song.isLive
             Box(
                 modifier = Modifier
-                    .size(48.dp)
+                    .width(if (isWideThumb) 84.dp else 48.dp)
+                    .height(48.dp)
                     .clip(MaterialTheme.shapes.small)
                     .background(MaterialTheme.colorScheme.surfaceVariant),
                 contentAlignment = Alignment.Center
@@ -114,6 +116,19 @@ fun BottomPlayerBar(
                                 text = tr("EN VIVO"),
                                 style = MaterialTheme.typography.labelSmall,
                                 color = MaterialTheme.colorScheme.onErrorContainer,
+                                maxLines = 1,
+                                modifier = Modifier.padding(horizontal = 5.dp, vertical = 1.dp)
+                            )
+                        }
+                    } else if (song.isVideoTrack) {
+                        Surface(
+                            color = MaterialTheme.colorScheme.secondaryContainer,
+                            shape = MaterialTheme.shapes.extraSmall
+                        ) {
+                            Text(
+                                text = tr("VIDEO"),
+                                style = MaterialTheme.typography.labelSmall,
+                                color = MaterialTheme.colorScheme.onSecondaryContainer,
                                 maxLines = 1,
                                 modifier = Modifier.padding(horizontal = 5.dp, vertical = 1.dp)
                             )

@@ -107,6 +107,16 @@ import kotlin.math.absoluteValue
 import kotlinx.coroutines.Dispatchers
 import androidx.compose.material.icons.filled.MotionPhotosOn
 import androidx.compose.material.icons.outlined.MotionPhotosOff
+import androidx.compose.runtime.DisposableEffect
+import com.example.creproductor.data.VideoQuality
+import android.view.Surface
+import android.view.TextureView
+import android.graphics.SurfaceTexture
+import androidx.compose.foundation.layout.aspectRatio
+import androidx.compose.material3.DropdownMenu
+import androidx.compose.material3.DropdownMenuItem
+import androidx.compose.ui.viewinterop.AndroidView
+import com.example.creproductor.service.MusicService
 
 /**
  * Reproductor a pantalla completa, superpuesto sobre el resto de la app.
@@ -144,8 +154,12 @@ fun FullScreenPlayer(
     onMoveQueueItem: (fromIndex: Int, toIndex: Int) -> Unit = { _, _ -> },
     onRemoveQueue: (Song) -> Unit,
     onOpenYtTrackMenu: (Song) -> Unit = {},
+    onAddYtToPlaylist: ((Song) -> Unit)? = null,
     onSaveQueue: (name: String) -> Unit = {},
-    onOpenQueueClick: () -> Unit = {}
+    onOpenQueueClick: () -> Unit = {},
+    videoQuality: VideoQuality = VideoQuality.P1080,
+    onSelectVideoQuality: (VideoQuality) -> Unit = {},
+    onSetVideoActive: (Boolean) -> Unit = {}
 ) {
 
     BackHandler {
@@ -155,6 +169,7 @@ fun FullScreenPlayer(
     var showQueueBottomSheet by remember { mutableStateOf(false) }
     var showTrackInfo by remember { mutableStateOf(false) }
     var showLyrics by remember { mutableStateOf(false) }
+
 
     var lastClickTime by remember { mutableStateOf(0L) }
     fun safeClick(action: () -> Unit) {
@@ -244,7 +259,10 @@ fun FullScreenPlayer(
         }
         val (tiltX, tiltY) = rememberCoverTilt(remember { isCoverMotionOn(coverContext) })
         Box(Modifier.fillMaxSize()) {
-            CoverBackdrop(song, isPlaying)
+            val isCurrentVideoActive = !showLyrics &&
+                    (song.isVideoTrack || song.isLive) &&
+                    videoQuality != VideoQuality.AUDIO_ONLY
+            CoverBackdrop(song, isPlaying && !isCurrentVideoActive)
             // Visualizador tipo CAVA (opcional): barras de fondo en la mitad baja del reproductor.
             if (remember { com.example.creproductor.data.Visualizer.isOn(coverContext) }) {
                 CavaVisualizer(
@@ -323,95 +341,206 @@ fun FullScreenPlayer(
                     onSeekTo = onSeekTo,
                     modifier = Modifier.weight(1f)
                 ) else HorizontalPager(
-                    state = pagerState,
-                    contentPadding = PaddingValues(horizontal = 12.dp),
-                    pageSpacing = 16.dp,
-                    verticalAlignment = Alignment.CenterVertically,
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .weight(1f)
-                ) { page ->
+                        state = pagerState,
+                        contentPadding = PaddingValues(horizontal = 12.dp),
+                        pageSpacing = 16.dp,
+                        verticalAlignment = Alignment.CenterVertically,
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .weight(1f)
+                    ) { page ->
 
-                    val currentPagerSong = songs.getOrNull(page)
+                        val currentPagerSong = songs.getOrNull(page)
+                        val isVideo = currentPagerSong?.isVideoTrack == true
+                        val isLive = currentPagerSong?.isLive == true
+                        val isWideMedia = isVideo || isLive
+                        val isAudioOnlyMode = videoQuality == VideoQuality.AUDIO_ONLY
+                        val showVideoSurface = page == pagerState.currentPage && isWideMedia && !showLyrics && !isAudioOnlyMode
 
-                    // La portada es el mayor cuadrado que cabe: en pantallas bajas o con texto grande ya no se aplasta ni
-                    // se solapa con el selector Canción/Letra.
-                    BoxWithConstraints(Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
-                        Box(
-                            modifier = Modifier
-                                .size(minOf(maxWidth, maxHeight))
-                                .graphicsLayer {
-                                    val pageOffset = (pagerState.currentPage - page + pagerState.currentPageOffsetFraction).absoluteValue
-                                    val scale = (1f - (pageOffset * 0.12f)).coerceIn(0.88f, 1f)
-                                    scaleX = scale
-                                    scaleY = scale
-                                    if (page == pagerState.currentPage) {
-                                        cameraDistance = 16f * density
-                                        rotationX = tiltX.value
-                                        rotationY = -tiltY.value
-                                    }
-                                }
-                                .shadow(24.dp, MaterialTheme.shapes.large)
-                                .clip(MaterialTheme.shapes.large)
-                                .background(MaterialTheme.colorScheme.surfaceContainerHigh),
-                            contentAlignment = Alignment.Center
-                        ) {
-                            if (currentPagerSong?.coverModel != null) {
-                                val context = LocalContext.current
-                                var resolvedCover by remember(currentPagerSong.id, currentPagerSong.coverModel) {
-                                    mutableStateOf<Any?>(currentPagerSong.coverModel)
-                                }
-                                LaunchedEffect(currentPagerSong.id) {
-                                    if (currentPagerSong.isYoutube && !currentPagerSong.isLive) {
-                                        val rawUrl = currentPagerSong.albumArtUri?.toString().orEmpty()
-                                        if (rawUrl.isNotBlank()) {
-                                            resolvedCover = com.example.creproductor.innertube.ArtboxFetcher.getHdCoverUrl(
-                                                artist = currentPagerSong.artist,
-                                                title = currentPagerSong.title,
-                                                fallbackUrl = rawUrl
-                                            )
-                                        }
-                                    }
-                                }
-                                AsyncImage(
-                                    model = ImageRequest.Builder(context)
-                                        .data(resolvedCover)
-                                        .fetcherDispatcher(Dispatchers.IO)
-                                        .decoderDispatcher(Dispatchers.IO)
-                                        .crossfade(true)
-                                        .build(),
-                                    contentDescription = tr("Portada"),
-                                    onError = {
-                                        if (resolvedCover != currentPagerSong.coverModel) {
-                                            resolvedCover = currentPagerSong.coverModel
-                                        }
-                                    },
-                                    modifier = Modifier.fillMaxSize(),
-                                    contentScale = ContentScale.Crop
-                                )
-
-                                AnimatedCoverLayer(
-                                    song = currentPagerSong,
-                                    isPlaying,
-                                    active = page == pagerState.currentPage && animatedCoverOn,
-                                    coverPlayer = coverPlayer
-                                )
-                            } else {
-                                Icon(
-                                    imageVector = Icons.Default.MusicNote,
-                                    contentDescription = null,
-                                    modifier = Modifier.size(120.dp),
-                                    tint = MaterialTheme.colorScheme.primary.copy(alpha = 0.7f)
-                                )
+                        var videoAspectRatio by remember { mutableFloatStateOf(MusicService.VideoSurfaceBridge.aspectRatio) }
+                        if (page == pagerState.currentPage) {
+                            LaunchedEffect(showLyrics, isWideMedia, videoQuality) {
+                                onSetVideoActive(!showLyrics && isWideMedia && !isAudioOnlyMode)
                             }
-                            // Calidad y formato sobre la portada.
-                            if (page == pagerState.currentPage) {
-                                CoverChips(song, audioInfo, Modifier.align(Alignment.BottomStart).padding(12.dp))
+                            DisposableEffect(Unit) {
+                                MusicService.VideoSurfaceBridge.onAspectRatioChanged = { ratio ->
+                                    if (ratio > 0f) videoAspectRatio = ratio
+                                }
+                                onDispose {
+                                    MusicService.VideoSurfaceBridge.onAspectRatioChanged = null
+                                    onSetVideoActive(false)
+                                }
+                            }
+                        }
+
+                        BoxWithConstraints(Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
+                            // Directo en "Solo audio": vuelve al formato panorámico sin recortar a 1:1.
+                            // Video (con o sin video activo) y Directo con video activo: contenedor cuadrado 1:1.
+                            val usePanoramicCard = isLive && isAudioOnlyMode
+                            val cardModifier = if (usePanoramicCard) {
+                                Modifier
+                                    .fillMaxWidth()
+                                    .aspectRatio(16f / 9f)
+                            } else {
+                                Modifier.size(minOf(maxWidth, maxHeight))
+                            }
+
+                            Box(
+                                modifier = cardModifier
+                                    .graphicsLayer {
+                                        val pageOffset = (pagerState.currentPage - page + pagerState.currentPageOffsetFraction).absoluteValue
+                                        val scale = (1f - (pageOffset * 0.12f)).coerceIn(0.88f, 1f)
+                                        scaleX = scale
+                                        scaleY = scale
+                                        if (page == pagerState.currentPage) {
+                                            cameraDistance = 16f * density
+                                            rotationX = tiltX.value
+                                            rotationY = -tiltY.value
+                                        }
+                                    }
+                                    .shadow(24.dp, MaterialTheme.shapes.large)
+                                    .clip(MaterialTheme.shapes.large)
+                                    .background(
+                                        if (showVideoSurface) Color.Black
+                                        else MaterialTheme.colorScheme.surfaceContainerHigh
+                                    ),
+                                contentAlignment = Alignment.Center
+                            ) {
+                                if (currentPagerSong?.coverModel != null) {
+                                    val context = LocalContext.current
+                                    var resolvedCover by remember(currentPagerSong.id, currentPagerSong.coverModel) {
+                                        mutableStateOf<Any?>(currentPagerSong.coverModel)
+                                    }
+                                    LaunchedEffect(currentPagerSong.id) {
+                                        if (currentPagerSong.isYoutube && !currentPagerSong.isLive && !currentPagerSong.isVideoTrack) {
+                                            val rawUrl = currentPagerSong.albumArtUri?.toString().orEmpty()
+                                            if (rawUrl.isNotBlank()) {
+                                                resolvedCover = com.example.creproductor.innertube.ArtboxFetcher.getHdCoverUrl(
+                                                    artist = currentPagerSong.artist,
+                                                    title = currentPagerSong.title,
+                                                    fallbackUrl = rawUrl
+                                                )
+                                            }
+                                        }
+                                    }
+                                    AsyncImage(
+                                        model = ImageRequest.Builder(context)
+                                            .data(resolvedCover)
+                                            .fetcherDispatcher(Dispatchers.IO)
+                                            .decoderDispatcher(Dispatchers.IO)
+                                            .crossfade(true)
+                                            .build(),
+                                        contentDescription = tr("Portada"),
+                                        onError = {
+                                            if (resolvedCover != currentPagerSong.coverModel) {
+                                                resolvedCover = currentPagerSong.coverModel
+                                            }
+                                        },
+                                        modifier = Modifier
+                                            .fillMaxSize()
+                                            .graphicsLayer { alpha = if (showVideoSurface) 0.25f else 1f },
+                                        contentScale = ContentScale.Crop
+                                    )
+
+                                    AnimatedCoverLayer(
+                                        song = currentPagerSong,
+                                        isPlaying,
+                                        active = page == pagerState.currentPage && animatedCoverOn && !isWideMedia,
+                                        coverPlayer = coverPlayer
+                                    )
+                                } else {
+                                    Icon(
+                                        imageVector = Icons.Default.MusicNote,
+                                        contentDescription = null,
+                                        modifier = Modifier.size(120.dp),
+                                        tint = MaterialTheme.colorScheme.primary.copy(alpha = 0.7f)
+                                    )
+                                }
+
+                                // Video centrado en su relación de aspecto real dentro del contenedor 1:1
+                                if (showVideoSurface) {
+                                    AndroidView(
+                                        factory = { ctx ->
+                                            TextureView(ctx).apply {
+                                                surfaceTextureListener = object : TextureView.SurfaceTextureListener {
+                                                    private var boundSurface: Surface? = null
+                                                    override fun onSurfaceTextureAvailable(st: SurfaceTexture, width: Int, height: Int) {
+                                                        val s = Surface(st)
+                                                        boundSurface = s
+                                                        MusicService.VideoSurfaceBridge.surface = s
+                                                    }
+                                                    override fun onSurfaceTextureSizeChanged(st: SurfaceTexture, width: Int, height: Int) {}
+                                                    override fun onSurfaceTextureDestroyed(st: SurfaceTexture): Boolean {
+                                                        if (MusicService.VideoSurfaceBridge.surface == boundSurface) {
+                                                            MusicService.VideoSurfaceBridge.surface = null
+                                                        }
+                                                        boundSurface?.release()
+                                                        boundSurface = null
+                                                        return true
+                                                    }
+                                                    override fun onSurfaceTextureUpdated(st: SurfaceTexture) {}
+                                                }
+                                            }
+                                        },
+                                        modifier = Modifier
+                                            .align(Alignment.Center)
+                                            .fillMaxWidth()
+                                            .aspectRatio(videoAspectRatio.coerceIn(0.5f, 2.5f))
+                                    )
+                                }
+
+                                // Píldora "Opciones" en la esquina superior derecha
+                                if (page == pagerState.currentPage && isWideMedia) {
+                                    var qualityMenuExpanded by remember { mutableStateOf(false) }
+                                    Box(
+                                        modifier = Modifier
+                                            .align(Alignment.TopEnd)
+                                            .padding(10.dp)
+                                    ) {
+                                        Text(
+                                            text = tr("Opciones"),
+                                            style = MaterialTheme.typography.labelSmall,
+                                            fontWeight = FontWeight.Bold,
+                                            color = Color.White,
+                                            maxLines = 1,
+                                            modifier = Modifier
+                                                .clip(RoundedCornerShape(50))
+                                                .background(Color.Black.copy(alpha = 0.55f))
+                                                .border(1.dp, Color.White.copy(alpha = 0.25f), RoundedCornerShape(50))
+                                                .clickable { qualityMenuExpanded = true }
+                                                .padding(horizontal = 10.dp, vertical = 4.dp)
+                                        )
+                                        DropdownMenu(
+                                            expanded = qualityMenuExpanded,
+                                            onDismissRequest = { qualityMenuExpanded = false }
+                                        ) {
+                                            VideoQuality.entries.forEach { q ->
+                                                val selected = q == videoQuality
+                                                DropdownMenuItem(
+                                                    text = {
+                                                        Text(
+                                                            text = tr(q.label),
+                                                            fontWeight = if (selected) FontWeight.Bold else FontWeight.Normal,
+                                                            color = if (selected) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurface
+                                                        )
+                                                    },
+                                                    onClick = {
+                                                        onSelectVideoQuality(q)
+                                                        qualityMenuExpanded = false
+                                                    }
+                                                )
+                                            }
+                                        }
+                                    }
+                                }
+
+                                // Calidad y formato (Opus) abajo a la izquierda
+                                if (page == pagerState.currentPage && currentPagerSong != null) {
+                                    CoverChips(currentPagerSong, audioInfo, Modifier.align(Alignment.BottomStart).padding(12.dp))
+                                }
                             }
                         }
                     }
-                }
-
                 // Título y artista a la izquierda, favorito a la derecha
                 Row(
                     modifier = Modifier
@@ -435,13 +564,24 @@ fun FullScreenPlayer(
                         )
                     }
                     // Los favoritos son de la biblioteca local: una canción de YouTube Music no se puede guardar ahí.
-                    if (!song.isYoutube) IconButton(onClick = { onToggleFavorite(song) }) {
-                        Icon(
-                            imageVector = if (song.isFavorite) Icons.Default.Favorite else Icons.Outlined.FavoriteBorder,
-                            contentDescription = tr(if (song.isFavorite) "Quitar de favoritos" else "Añadir a favoritos"),
-                            tint = if (song.isFavorite) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurface.copy(alpha = 0.7f),
-                            modifier = Modifier.size(28.dp)
-                        )
+                    if (song.isYoutube) {
+                        IconButton(onClick = { (onAddYtToPlaylist ?: onOpenYtTrackMenu)(song) }) {
+                            Icon(
+                                imageVector = Icons.AutoMirrored.Filled.PlaylistAdd,
+                                contentDescription = tr("Añadir a playlist"),
+                                tint = MaterialTheme.colorScheme.onSurface.copy(alpha = 0.85f),
+                                modifier = Modifier.size(28.dp)
+                            )
+                        }
+                    } else {
+                        IconButton(onClick = { onToggleFavorite(song) }) {
+                            Icon(
+                                imageVector = if (song.isFavorite) Icons.Default.Favorite else Icons.Outlined.FavoriteBorder,
+                                contentDescription = tr(if (song.isFavorite) "Quitar de favoritos" else "Añadir a favoritos"),
+                                tint = if (song.isFavorite) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurface.copy(alpha = 0.7f),
+                                modifier = Modifier.size(28.dp)
+                            )
+                        }
                     }
                 }
 

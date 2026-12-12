@@ -25,7 +25,7 @@ data class Song (
     val isFavorite: Boolean = false,
     val lastPlayedTimestamp: Long = 0L,
     val genre: String = "Desconocido",
-    /** Datos técnicos del archivo (0 / "" si el sistema no los informa). */
+    /** Datos técnicos del archivo (0 /"" si el sistema no los informa). */
     val mimeType: String = "",
     val sampleRate: Int = 0,
     val bitsPerSample: Int = 0,
@@ -33,7 +33,8 @@ data class Song (
     val quality: QualityTier = QualityTier.LOSSY,
     /** Pista de una hoja CUE: tramo [inicio, fin) en ms del archivo largo (−1 = canción normal). */
     val cueStartMs: Long = -1L,
-    val cueEndMs: Long = -1L
+    val cueEndMs: Long = -1L,
+    val isVideo: Boolean = false
 )
 
 
@@ -90,5 +91,6 @@ fun Song.toYtTrack(): YtTrack = YtTrack(
     artist = artist,
     durationSec = (duration / 1000),
     thumbnail = albumArtUri?.toString(),
+    isVideo = isVideo || YtMusic.isVideoThumbnailUrl(albumArtUri?.toString()),
     isLive = isYoutube && (duration <= 0L || YtMusic.isLiveUrl(contentUri.toString()))
 )

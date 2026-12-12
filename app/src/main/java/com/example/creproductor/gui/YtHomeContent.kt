@@ -61,6 +61,7 @@ import com.example.creproductor.data.YtTrack
 import com.example.creproductor.i18n.tr
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
+import com.example.creproductor.data.YtMusic
 
 /**
  * Inicio de la pestaña YT Music: estados de ánimo, "Me gusta" (con sesión) y los estantes de YouTube Music. Un álbum o
@@ -135,26 +136,44 @@ internal fun YtHomeContent(
                         }
                     }
                     itemsIndexed(quick.take(5), key = { i, t -> "q$i|${t.url}" }) { _, t ->
+                        val isVideo = t.isVideo || YtMusic.isVideoThumbnailUrl(t.thumbnail)
+                        val isWideThumb = isVideo || t.isLive
                         ListItem(
                             headlineContent = { Text(t.title, maxLines = 1, overflow = TextOverflow.Ellipsis) },
                             supportingContent = {
-                                if (t.isLive) {
+                                if (t.isLive || isVideo) {
                                     Row(
                                         verticalAlignment = Alignment.CenterVertically,
                                         horizontalArrangement = Arrangement.spacedBy(6.dp)
                                     ) {
-                                        Surface(
-                                            color = MaterialTheme.colorScheme.errorContainer,
-                                            shape = androidx.compose.foundation.shape.RoundedCornerShape(4.dp)
-                                        ) {
-                                            Text(
-                                                text = tr("EN VIVO"),
-                                                style = MaterialTheme.typography.labelSmall,
-                                                fontWeight = FontWeight.Bold,
-                                                color = MaterialTheme.colorScheme.onErrorContainer,
-                                                maxLines = 1,
-                                                modifier = Modifier.padding(horizontal = 5.dp, vertical = 1.dp)
-                                            )
+                                        if (t.isLive) {
+                                            Surface(
+                                                color = MaterialTheme.colorScheme.errorContainer,
+                                                shape = androidx.compose.foundation.shape.RoundedCornerShape(4.dp)
+                                            ) {
+                                                Text(
+                                                    text = tr("EN VIVO"),
+                                                    style = MaterialTheme.typography.labelSmall,
+                                                    fontWeight = FontWeight.Bold,
+                                                    color = MaterialTheme.colorScheme.onErrorContainer,
+                                                    maxLines = 1,
+                                                    modifier = Modifier.padding(horizontal = 5.dp, vertical = 1.dp)
+                                                )
+                                            }
+                                        } else {
+                                            Surface(
+                                                color = MaterialTheme.colorScheme.secondaryContainer,
+                                                shape = androidx.compose.foundation.shape.RoundedCornerShape(4.dp)
+                                            ) {
+                                                Text(
+                                                    text = tr("VIDEO"),
+                                                    style = MaterialTheme.typography.labelSmall,
+                                                    fontWeight = FontWeight.Bold,
+                                                    color = MaterialTheme.colorScheme.onSecondaryContainer,
+                                                    maxLines = 1,
+                                                    modifier = Modifier.padding(horizontal = 5.dp, vertical = 1.dp)
+                                                )
+                                            }
                                         }
                                         Text(t.artist, maxLines = 1, overflow = TextOverflow.Ellipsis)
                                     }
@@ -167,7 +186,10 @@ internal fun YtHomeContent(
                                     model = t.thumbnail,
                                     contentDescription = null,
                                     contentScale = ContentScale.Crop,
-                                    modifier = Modifier.size(48.dp).clip(MaterialTheme.shapes.small)
+                                    modifier = Modifier
+                                        .width(if (isWideThumb) 84.dp else 48.dp)
+                                        .height(48.dp)
+                                        .clip(MaterialTheme.shapes.small)
                                 )
                             },
                             trailingContent = {
@@ -303,9 +325,9 @@ private fun YtPlaylistCard(playlist: YtPlaylist, onClick: () -> Unit) {
 
 @Composable
 private fun YtItemCard(item: YtItem, onClick: () -> Unit) {
-    val isVideo = item.track?.isVideo == true
+    val isVideo = item.track?.isVideo == true || YtMusic.isVideoThumbnailUrl(item.thumbnail)
     val isLive = item.track?.isLive == true
-    val cardWidth = if (isVideo) 248.dp else 140.dp
+    val cardWidth = if (isVideo || isLive) 248.dp else 140.dp
     Column(Modifier.width(cardWidth).clip(MaterialTheme.shapes.medium).clickable(onClick = onClick)) {
         Box {
             AsyncImage(
@@ -330,6 +352,22 @@ private fun YtItemCard(item: YtItem, onClick: () -> Unit) {
                         style = MaterialTheme.typography.labelSmall,
                         fontWeight = FontWeight.Bold,
                         color = Color.White,
+                        modifier = Modifier.padding(horizontal = 6.dp, vertical = 2.dp)
+                    )
+                }
+            } else if (isVideo) {
+                Surface(
+                    color = MaterialTheme.colorScheme.secondaryContainer,
+                    shape = androidx.compose.foundation.shape.RoundedCornerShape(4.dp),
+                    modifier = Modifier
+                        .align(Alignment.BottomStart)
+                        .padding(8.dp)
+                ) {
+                    Text(
+                        text = tr("VIDEO"),
+                        style = MaterialTheme.typography.labelSmall,
+                        fontWeight = FontWeight.Bold,
+                        color = MaterialTheme.colorScheme.onSecondaryContainer,
                         modifier = Modifier.padding(horizontal = 6.dp, vertical = 2.dp)
                     )
                 }

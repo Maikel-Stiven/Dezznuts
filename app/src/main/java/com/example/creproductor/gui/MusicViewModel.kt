@@ -42,9 +42,6 @@ import com.example.creproductor.data.Song
 import com.example.creproductor.data.SongCoverCache
 import com.example.creproductor.data.trackPlaybackPosition
 import com.example.creproductor.data.YtTrack
-import com.example.creproductor.gui.YtAddToPlaylistDialog
-import com.example.creproductor.gui.YtCreatePlaylistDialog
-import com.example.creproductor.gui.YtTrackMenuSheet
 import com.example.creproductor.service.MusicService
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.ExperimentalCoroutinesApi
@@ -86,6 +83,7 @@ import com.example.creproductor.data.RemoteMetaDataResult
 import com.example.creproductor.data.YtMusic
 import com.example.creproductor.data.YtPlaylist
 import com.example.creproductor.data.YtPlaylistSerializer
+import com.example.creproductor.data.VideoQuality
 
 /** Petición de ir a la ficha de un álbum o artista desde el menú de una canción; la consume `MainScreen`. */
 sealed interface NavRequest {
@@ -150,6 +148,11 @@ private const val MAX_DELETED_PLAYLISTS = 10
 private const val YT_EXTRA_URL = "yt_url"
 private const val YT_EXTRA_DURATION_MS = "yt_duration_ms"
 private const val YT_EXTRA_IS_LIVE = "yt_is_live"
+
+private const val YT_EXTRA_IS_VIDEO = "yt_is_video"
+
+
+val Song.isVideoTrack: Boolean get() = isYoutube && !isLive && (isVideo || YtMusic.isVideoThumbnailUrl(albumArtUri?.toString()) || YtMusic.isKnownVideo(contentUri.toString()))
 
 /** Indica si la pista de YouTube Music corresponde a una transmisión o radio en vivo. */
 val Song.isLive: Boolean
@@ -557,6 +560,11 @@ class MusicViewModel (application: Application) : AndroidViewModel(application) 
                     // Una canción que no se puede abrir (archivo borrado, YouTube sin red y sin copia en disco) no
                     // debe dejar la cola parada: se avisa y se salta, hasta 3 seguidas para no recorrer toda la cola.
                     override fun onPlayerError(error: androidx.media3.common.PlaybackException) {
+                        val s = _currentSong.value
+                        if (s != null && s.isVideoTrack && _videoQuality.value != VideoQuality.AUDIO_ONLY && lastVideoModeActive){
+                            lastVideoModeActive = false
+                            return
+                        }
                         val app = getApplication<Application>()
                         Toast.makeText(app, com.example.creproductor.i18n.I18n.tr(app, "No se pudo reproducir la canción"), Toast.LENGTH_SHORT).show()
                         if (++consecutiveErrors <= 3 && controller.hasNextMediaItem()) {
@@ -1013,7 +1021,7 @@ class MusicViewModel (application: Application) : AndroidViewModel(application) 
                         durationSec = if (s.isLive) 0L else s.duration / 1000,
                         thumbnail = thumbStr,
                         album = s.album.takeUnless { it == "YouTube Music" || it == "Radio en vivo" },
-                        isVideo = YtMusic.isVideoThumbnailUrl(thumbStr),
+                        isVideo = s.isVideoTrack,
                         isLive = s.isLive
                     )
                 }
@@ -1031,7 +1039,7 @@ class MusicViewModel (application: Application) : AndroidViewModel(application) 
                         durationSec = if (song.isLive) 0L else song.duration / 1000,
                         thumbnail = thumbStr,
                         album = song.album.takeUnless { it == "YouTube Music" || it == "Radio en vivo" },
-                        isVideo = YtMusic.isVideoThumbnailUrl(thumbStr),
+                        isVideo = song.isVideoTrack,
                         isLive = song.isLive
                     )
                 )
@@ -1191,6 +1199,7 @@ class MusicViewModel (application: Application) : AndroidViewModel(application) 
         val live = track.isLive || YtMusic.isLiveUrl(track.url)
         val trackThumb = track.thumbnail?.takeIf { it.isNotBlank() }
         val isVideoThumb = track.isVideo || YtMusic.isVideoThumbnailUrl(trackThumb)
+        val isVideoTrack = !live && (track.isVideo || YtMusic.isVideoThumbnailUrl(trackThumb) || YtMusic.isKnownVideo(track.url))
         val resolvedCover = if (!isVideoThumb && trackThumb != null) trackThumb else (meta?.highResCoverUrl ?: trackThumb)
         return Song(
             id = -(1L shl 62) - (track.url.hashCode().toLong() and 0xFFFFFFFFL),
@@ -1200,7 +1209,8 @@ class MusicViewModel (application: Application) : AndroidViewModel(application) 
             duration = if (live) 0L else track.durationSec * 1000,
             contentUri = Uri.parse(track.url),
             albumArtUri = resolvedCover?.let(Uri::parse),
-            genre = "YouTube Music"
+            genre = "YouTube Music",
+            isVideo = isVideoTrack
         )
     }
 
@@ -1224,6 +1234,7 @@ class MusicViewModel (application: Application) : AndroidViewModel(application) 
                 putString(YT_EXTRA_URL, song.contentUri.toString())
                 putLong(YT_EXTRA_DURATION_MS, song.duration)
                 putBoolean(YT_EXTRA_IS_LIVE, song.isLive)
+                putBoolean(YT_EXTRA_IS_VIDEO, song.isVideo)
             })
             .build())
         .build()
@@ -1243,6 +1254,7 @@ class MusicViewModel (application: Application) : AndroidViewModel(application) 
         val isLive = extras?.getBoolean(YT_EXTRA_IS_LIVE, false) == true ||
                 albumTitle == "Radio en vivo" ||
                 YtMusic.isLiveUrl(url)
+        val isVideo = !isLive && (extras?.getBoolean(YT_EXTRA_IS_VIDEO, false) == true || YtMusic.isVideoThumbnailUrl(meta.artworkUri?.toString()) || YtMusic.isKnownVideo(url))
         val duration = if (isLive) 0L else (extras?.getLong(YT_EXTRA_DURATION_MS, 0L)?.takeIf { it > 0L } ?: durationFallbackMs)
         return Song(
             id = id,
@@ -1252,6 +1264,7 @@ class MusicViewModel (application: Application) : AndroidViewModel(application) 
             duration = duration,
             contentUri = Uri.parse(url),
             albumArtUri = meta.artworkUri,
+            isVideo = isVideo,
             genre = "YouTube Music"
         )
     }
@@ -1338,7 +1351,7 @@ class MusicViewModel (application: Application) : AndroidViewModel(application) 
                             durationSec = song.duration / 1000,
                             thumbnail = currentArt,
                             album = song.album.takeUnless { it == "YouTube Music" },
-                            isVideo = YtMusic.isVideoThumbnailUrl(currentArt)
+                            isVideo = song.isVideoTrack
                         )
                     )
                 }.getOrNull()
@@ -2116,6 +2129,25 @@ class MusicViewModel (application: Application) : AndroidViewModel(application) 
         _currentQueue.value = songQueue
 
         playYtTrackAtIndex(startIndex)
+    }
+
+    private val _videoQuality = MutableStateFlow(YtMusic.getVideoQuality(application))
+    val videoQuality: StateFlow<VideoQuality> = _videoQuality.asStateFlow()
+
+    private var lastVideoModeActive = false
+
+    fun setVideoPlayerActive(active: Boolean) {
+        lastVideoModeActive = active
+        mediaController?.sendCustomCommand(
+            SessionCommand(MusicService.ACTION_SET_VIDEO_MODE, Bundle.EMPTY),
+            Bundle().apply { putBoolean(MusicService.EXTRA_VIDEO_ENABLED, active) }
+        )
+    }
+
+    fun setVideoQuality(quality: VideoQuality) {
+        YtMusic.setVideoQuality(getApplication(), quality)
+        _videoQuality.value = quality
+        setVideoPlayerActive(lastVideoModeActive)
     }
 }
 

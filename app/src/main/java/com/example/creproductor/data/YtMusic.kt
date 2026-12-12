@@ -1,5 +1,6 @@
 package com.example.creproductor.data
 
+import android.media.MediaCodecList
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
 import java.io.IOException
@@ -20,6 +21,7 @@ import org.json.JSONObject
 import java.text.Normalizer
 import kotlinx.coroutines.async
 import kotlinx.coroutines.coroutineScope
+import org.schabi.newpipe.extractor.timeago.patterns.it
 import java.util.concurrent.ConcurrentHashMap
 
 
@@ -95,6 +97,21 @@ data class YtSearchResponse(
  * dejar de funcionar sin aviso y va contra los términos de YouTube, por eso es opcional y apagada por defecto.
  * Todo bloquea: llamar fuera del hilo principal.
  */
+
+enum class VideoQuality(val label: String, val maxHeight: Int){
+    AUTO("Auto", 0),
+    P360("360", 360),
+    P480("480", 480),
+    P720("720", 720),
+    P1080("1080", 1080),
+    AUDIO_ONLY("Solo audio", -1);
+
+    fun effectiveHeight(metered: Boolean): Int = when (this){
+        AUTO -> if (metered) 360 else 1080
+        else -> maxHeight
+    }
+}
+
 object YtMusic {
     private const val KEY = "yt_music"
 
@@ -326,6 +343,7 @@ object YtMusic {
             else -> hasPanoramicThumbnail(rawThumbs) || isVideoThumbnailUrl(rawThumbUrl)
         }
 
+        if (isVideo) markVideoTrack( videoId)
         if (isLive) liveVideoIds.add(videoId)
         val finalArtist = artists.joinToString(", ").ifBlank { "Artista desconocido" }
         return YtTrack(
@@ -350,6 +368,8 @@ object YtMusic {
         val durationSec: Long = 0,
         val bitrate: Int = 0,
         val isLive: Boolean = false,
+        val videoUrl: String? = null,
+        val isVideoMuxed: Boolean = false,
         val at: Long = System.currentTimeMillis()
     )
 
@@ -379,72 +399,210 @@ object YtMusic {
 
     // Las direcciones de audio duran horas: volver a una canción ya abierta (o la siguiente, que se prepara antes de
     // que acabe la actual) no repite la ida y vuelta a YouTube, que es lo que más tarda.
-    private val cache = object : LinkedHashMap<String, Resolved>(16, 0.75f, true) {
-        override fun removeEldestEntry(eldest: MutableMap.MutableEntry<String, Resolved>) = size > 40
+
+    internal val USER_AGENT get() = Http.USER_AGENT_STRING
+
+    private data class CachedAudio(val url: String, val averageBitrate: Int, val clen: Long?)
+    private data class CachedVideo(val url: String, val height: Int, val bitrate: Int, val codec: String)
+
+    private fun resolveStreamHeight(height: Int, resolution: String?): Int {
+        if (height >= 144 ) return height
+        return Regex("(\\d{3,4})p").find(resolution.orEmpty())
+            ?.groupValues?.getOrNull(1)?.toIntOrNull() ?: 0
     }
-    private val locks = java.util.concurrent.ConcurrentHashMap<String, Any>()
+    private val supportsAv1: Boolean by lazy {
+        runCatching {
+            MediaCodecList(MediaCodecList.REGULAR_CODECS)
+                .codecInfos
+                .any { info ->
+                    !info.isEncoder && info.supportedTypes.any { it.equals("video/av01", ignoreCase = true) }
+                }
+        }.getOrDefault(false)
+    }
+
+    private fun codecPriority(codec: String): Int = when {
+        codec.startsWith("avc") || codec.contains("h264") -> 0
+        codec.startsWith("vp9") || codec.contains("vp09") -> 1
+        codec.startsWith("av01") || codec.contains("av1") -> 2
+        else -> 3
+    }
+
+    private fun isPlayableCodec(codec: String): Boolean =
+        supportsAv1 || (!codec.startsWith("av01") && !codec.contains("av1"))
+    private class CachedStreamEntry(
+        val audioStreams: List<CachedAudio>,
+        val videoOnlyStreams: List<CachedVideo>,
+        val muxedStreams: List<CachedVideo>,
+        val hlsUrl: String?,
+        val related: List<YtTrack>,
+        val durationSec: Long,
+        val isLive: Boolean,
+        val at: Long = System.currentTimeMillis()
+    ) {
+        fun toResolved(
+            trackUrl: String,
+            metered: Boolean,
+            preferLength: Long?,
+            maxVideoHeight: Int
+        ): Resolved {
+            val filteredRelated = related.filterNot { isBlocked(it.url, it.artist) }
+            if (isLive) {
+                val hls = hlsUrl ?: throw IOException("Directo sin manifiesto HLS")
+                return Resolved(
+                    audioUrl = hls,
+                    related = filteredRelated,
+                    durationSec = 0L,
+                    bitrate = 128,
+                    isLive = true,
+                    videoUrl = hls,
+                    isVideoMuxed = true,
+                    at = at
+                )
+            }
+
+            val best = (preferLength?.let { len -> audioStreams.firstOrNull { it.clen == len } })
+                ?: (if (metered) audioStreams.filter { it.averageBitrate in 1..130 }.maxByOrNull { it.averageBitrate } else null)
+                ?: audioStreams.maxByOrNull { it.averageBitrate }
+                ?: throw IOException("Sin audio disponible")
+
+            var videoUrl: String? = null
+            var isVideoMuxed = false
+
+            if (maxVideoHeight > 0) {
+                val videoComparator = compareByDescending<CachedVideo> { it.height }
+                    .thenBy { codecPriority(it.codec) }
+                    .thenBy { it.bitrate }
+
+                val playableOnly = videoOnlyStreams.filter { isPlayableCodec(it.codec) }
+                val playableMuxed = muxedStreams.filter { isPlayableCodec(it.codec) }
+
+                val pickedOnly = playableOnly.filter { it.height in 144..maxVideoHeight }.minWithOrNull(videoComparator)
+                    ?: playableOnly.minByOrNull { it.height }
+
+                val pickedMuxed = muxedStreams.filter { it.height in 144..maxVideoHeight }.minWithOrNull(videoComparator)
+                    ?: playableMuxed.minByOrNull { it.height }
+
+                when {
+                    pickedOnly != null -> {
+                        videoUrl = pickedOnly.url
+                        isVideoMuxed = false
+                        markVideoTrack(trackUrl)
+                    }
+                    pickedMuxed != null -> {
+                        videoUrl = pickedMuxed.url
+                        isVideoMuxed = true
+                        markVideoTrack(trackUrl)
+                    }
+                }
+            }
+
+            return Resolved(
+                audioUrl = best.url,
+                related = filteredRelated,
+                durationSec = durationSec,
+                bitrate = best.averageBitrate,
+                isLive = false,
+                videoUrl = videoUrl,
+                isVideoMuxed = isVideoMuxed,
+                at = at
+            )
+        }
+    }
+
+    private val streamCache = object : LinkedHashMap<String, CachedStreamEntry>(16, 0.75f, true) {
+        override fun removeEldestEntry(eldest: MutableMap.MutableEntry<String, CachedStreamEntry>) = size > 40
+    }
+    private val locks = ConcurrentHashMap<String, Any>()
     private const val TTL_MS = 3L * 3600 * 1000
 
-    /** Audio + recomendadas en una sola petición. Caduca en unas horas. Bloquea: llamar fuera del hilo principal. */
-    fun resolve(trackUrl: String, metered: Boolean = false, preferLength: Long? = null): Resolved = synchronized(locks.getOrPut(trackUrl) { Any() }) {
-        synchronized(cache) {
-            cache[trackUrl]?.takeIf { System.currentTimeMillis() - it.at < TTL_MS }?.let { cached ->
-                return@synchronized Resolved(
-                    audioUrl = cached.audioUrl,
-                    related = cached.related.filterNot { isBlocked(it.url, it.artist) },
-                    durationSec = cached.durationSec,
-                    bitrate = cached.bitrate,
-                    isLive = cached.isLive,
-                    at = cached.at
-                )
+
+
+    /** Audio + video + recomendadas en una sola petición por videoId. Caduca en unas horas. */
+    fun resolve(
+        trackUrl: String,
+        metered: Boolean = false,
+        preferLength: Long? = null,
+        maxVideoHeight: Int = 0
+    ): Resolved {
+        val cacheKey = extractVideoId(trackUrl) ?: trackUrl
+        synchronized(streamCache) {
+            streamCache[cacheKey]?.takeIf { System.currentTimeMillis() - it.at < TTL_MS }?.let { cached ->
+                return cached.toResolved(trackUrl, metered, preferLength, maxVideoHeight)
             }
         }
-        init
-        val info = StreamInfo.getInfo(ServiceList.YouTube, trackUrl)
-        val isLiveStream = info.streamType == StreamType.LIVE_STREAM ||
-                info.streamType == StreamType.AUDIO_LIVE_STREAM ||
-                (info.audioStreams.isEmpty() && !info.hlsUrl.isNullOrBlank())
 
-        val audio: String
-        val bitrate: Int
-        if (isLiveStream) {
-            val hls = info.hlsUrl?.takeIf { it.isNotBlank() } ?: throw IOException("Directo sin manifiesto HLS")
-            audio = hls
-            bitrate = 128
-            registerLiveStream(trackUrl, hls)
-        } else {
-            val streams = info.audioStreams.filter { !it.content.isNullOrBlank() }
-            val best = (preferLength?.let { len -> streams.firstOrNull { clen(it.content) == len } })
-                ?: (if (metered) streams.filter { it.averageBitrate in 1..130 }.maxByOrNull { it.averageBitrate } else null)
-                ?: streams.maxByOrNull { it.averageBitrate } ?: throw IOException("Sin audio disponible")
-            audio = best.content
-            bitrate = best.averageBitrate
+        return synchronized(locks.getOrPut(cacheKey) { Any() }) {
+            synchronized(streamCache) {
+                streamCache[cacheKey]?.takeIf { System.currentTimeMillis() - it.at < TTL_MS }?.let { cached ->
+                    return@synchronized cached.toResolved(trackUrl, metered, preferLength, maxVideoHeight)
+                }
+            }
+            init
+            val watchUrl = extractVideoId(trackUrl)?.let { "https://www.youtube.com/watch?v=$it"  } ?: trackUrl
+            val info = StreamInfo.getInfo(ServiceList.YouTube, watchUrl)
+            val isLiveStream = info.streamType == StreamType.LIVE_STREAM ||
+                    info.streamType == StreamType.AUDIO_LIVE_STREAM ||
+                    (info.audioStreams.isEmpty() && !info.hlsUrl.isNullOrBlank())
+
+            val hls = info.hlsUrl?.takeIf { it.isNotBlank() }
+            if (isLiveStream && hls != null) {
+                registerLiveStream(trackUrl, hls)
+            }
+
+            val audioList = if (isLiveStream) emptyList() else info.audioStreams
+                .filter { it.isUrl && !it.content.isNullOrBlank() }
+                .map { CachedAudio(it.content, it.averageBitrate, clen(it.content)) }
+
+            val videoOnlyList = if (isLiveStream) emptyList() else info.videoOnlyStreams
+                .mapNotNull { stream ->
+                    val h  = resolveStreamHeight(stream.height, stream.resolution)
+                    if (!stream.isUrl || stream.content.isNullOrBlank() || h < 144) null
+                    else CachedVideo(stream.content, h, stream.bitrate, stream.codec.orEmpty().lowercase())
+                }
+
+            val muxedList = if (isLiveStream) emptyList() else info.videoStreams
+                .mapNotNull { stream ->
+                    val h  = resolveStreamHeight(stream.height, stream.resolution)
+                    if (!stream.isUrl || stream.content.isNullOrBlank() || h < 144) null
+                    else CachedVideo(stream.content, h, stream.bitrate, stream.codec.orEmpty().lowercase())
+                }
+
+            val related = info.relatedItems.filterIsInstance<StreamInfoItem>()
+                .filter { item ->
+                    val nameLower = item.name.lowercase()
+                    val cleanArtistName = cleanArtist(item.uploaderName.orEmpty())
+                    val itemIsLive = item.streamType == StreamType.LIVE_STREAM || item.streamType == StreamType.AUDIO_LIVE_STREAM
+                    (item.duration >= 1L || itemIsLive) && UGC_FILTER.none { nameLower.contains(it) } && !isBlocked(item.url, cleanArtistName)
+                }
+                .map { item ->
+                    val cleanArtistName = cleanArtist(item.uploaderName.orEmpty())
+                    val cleanTitleName = cleanTitle(item.name, cleanArtistName)
+                    val itemIsLive = item.streamType == StreamType.LIVE_STREAM || item.streamType == StreamType.AUDIO_LIVE_STREAM
+                    if (itemIsLive) extractVideoId(item.url)?.let { liveVideoIds.add(it) }
+                    YtTrack(
+                        url = item.url,
+                        title = cleanTitleName,
+                        artist = cleanArtistName.ifEmpty { "Artista desconocido" },
+                        durationSec = item.duration.coerceAtLeast(0L),
+                        thumbnail = item.thumbnails.maxByOrNull { t -> t.width }?.url?.let(::upgradeThumbnailUrl),
+                        isLive = itemIsLive
+                    )
+                }
+
+            val entry = CachedStreamEntry(
+                audioStreams = audioList,
+                videoOnlyStreams = videoOnlyList,
+                muxedStreams = muxedList,
+                hlsUrl = hls,
+                related = related,
+                durationSec = info.duration.coerceAtLeast(0L),
+                isLive = isLiveStream
+            )
+            synchronized(streamCache) { streamCache[cacheKey] = entry }
+            entry.toResolved(trackUrl, metered, preferLength, maxVideoHeight)
         }
-
-        val related = info.relatedItems.filterIsInstance<StreamInfoItem>()
-            .filter { item ->
-                val nameLower = item.name.lowercase()
-                val cleanArtistName = cleanArtist(item.uploaderName.orEmpty())
-                val itemIsLive = item.streamType == StreamType.LIVE_STREAM || item.streamType == StreamType.AUDIO_LIVE_STREAM
-                (item.duration >= 1L || itemIsLive) && UGC_FILTER.none { nameLower.contains(it) } && !isBlocked(item.url, cleanArtistName)
-            }
-            .map { item ->
-                val cleanArtistName = cleanArtist(item.uploaderName.orEmpty())
-                val cleanTitleName = cleanTitle(item.name, cleanArtistName)
-                val itemIsLive = item.streamType == StreamType.LIVE_STREAM || item.streamType == StreamType.AUDIO_LIVE_STREAM
-                if (itemIsLive) extractVideoId(item.url)?.let { liveVideoIds.add(it) }
-                YtTrack(
-                    url = item.url,
-                    title = cleanTitleName,
-                    artist = cleanArtistName.ifEmpty { "Artista desconocido" },
-                    durationSec = item.duration.coerceAtLeast(0L),
-                    thumbnail = item.thumbnails.maxByOrNull { t -> t.width }?.url?.let(::upgradeThumbnailUrl),
-                    isLive = itemIsLive
-                )
-            }
-        Resolved(audio, related, info.duration.coerceAtLeast(0L), bitrate, isLive = isLiveStream)
-            .also { synchronized(cache) { cache[trackUrl] = it } }
     }
+
     fun audioUrl(trackUrl: String): String = resolve(trackUrl).audioUrl
 
     internal fun clen(url: String) = Regex("[?&]clen=(\\d+)").find(url)?.groupValues?.get(1)?.toLongOrNull()
@@ -635,6 +793,7 @@ object YtMusic {
             val isVideo = isVideoMusicType(watchEp)
                 ?: (hasPanoramicThumbnail(thumbs) || isVideoThumbnailUrl(rawThumb))
 
+            if (isVideo) markVideoTrack(vid)
             result.add(
                 YtTrack(
                     url = "https://music.youtube.com/watch?v=$vid",
@@ -1412,6 +1571,7 @@ object YtMusic {
         }
 
         if (isLive) liveVideoIds.add(videoId)
+        if (isVideo) markVideoTrack(url)
         return YtTrack(
             url = url,
             title = cleanTitle(rawTitle, finalArtist),
@@ -1901,5 +2061,28 @@ object YtMusic {
             }
             else -> null
         }
+    }
+
+    fun getVideoQuality(context: android.content.Context): VideoQuality{
+        val raw = context.getSharedPreferences("dezznuts_prefs", android.content.Context.MODE_PRIVATE)
+            .getString("yt_video_quality", null)
+        return runCatching { VideoQuality.valueOf(raw.orEmpty()) }.getOrDefault(VideoQuality.AUTO)
+    }
+
+    fun setVideoQuality(context: android.content.Context, quality: VideoQuality){
+        context.getSharedPreferences("dezznuts_prefs", android.content.Context.MODE_PRIVATE)
+            .edit().putString("yt_video_quality", quality.name).apply()
+    }
+
+    private val videoTracksIds = ConcurrentHashMap.newKeySet<String>()
+
+    fun markVideoTrack(urlOrId: String){
+        val vid = extractVideoId(urlOrId) ?: urlOrId.takeIf { it.length == 11 }
+        if (vid != null) videoTracksIds.add(vid)
+    }
+
+    fun isKnownVideo(url: String): Boolean {
+        val vid = extractVideoId(url)
+        return vid != null && vid in videoTracksIds
     }
 }

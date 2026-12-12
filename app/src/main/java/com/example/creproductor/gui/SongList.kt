@@ -31,6 +31,7 @@ import com.example.creproductor.data.Song
 import com.example.creproductor.data.coverModel
 import com.example.creproductor.gui.CoverQualityStrip
 import com.example.creproductor.gui.PlayingEqualizerIcon
+import androidx.compose.ui.platform.LocalContext
 
 /**
  * Lista de canciones con selección múltiple: una pulsación larga entra en modo selección; la barra superior permite
@@ -59,7 +60,7 @@ fun SongListScreen(
     val inSelection = selected.isNotEmpty()
     var confirmDelete by remember { mutableStateOf(false) }
     val haptics = androidx.compose.ui.platform.LocalHapticFeedback.current
-    androidx.activity.compose.BackHandler(enabled = inSelection) { selected.clear() }
+    BackHandler(enabled = inSelection) { selected.clear() }
     fun chosen() = songs.filter { it.id in selected }
 
     Column(Modifier.fillMaxSize()) {
@@ -139,6 +140,8 @@ fun SongListScreen(
                 }
             },
             dismissButton = { TextButton(onClick = { confirmDelete = false }) { Text(tr("Cancelar")) } }
+
+
         )
     }
 }
@@ -151,7 +154,6 @@ fun formatDuration(durationMs: Long): String{
 }
 
 @Composable
-@OptIn(androidx.compose.foundation.ExperimentalFoundationApi::class)
 fun SongItem(
     song: Song,
     isSelected: Boolean = false,
@@ -196,8 +198,15 @@ fun SongItem(
                 )
                 // La nota queda debajo: si la portada no carga, se ve ella y no un cuadro vacío.
                 if (song.albumArtUri != null) {
+                    val context = LocalContext.current
                     AsyncImage(
-                        model = song.coverModel,
+                        model = remember(song.coverModel) {
+                            coil.request.ImageRequest.Builder(context)
+                                .data(song.coverModel)
+                                .size(144)
+                                .precision(coil.size.Precision.INEXACT)
+                                .build()
+                        },
                         contentDescription = tr("Portada"),
                         modifier = Modifier.fillMaxSize(),
                         contentScale = ContentScale.Crop

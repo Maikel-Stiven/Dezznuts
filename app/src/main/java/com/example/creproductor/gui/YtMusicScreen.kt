@@ -768,23 +768,39 @@ fun YtMusicScreen(
                                         ListItem(
                                             headlineContent = { Text(track.title, maxLines = 1, overflow = TextOverflow.Ellipsis) },
                                             supportingContent = {
-                                                if (track.isLive) {
+                                                if (track.isLive || track.isVideo) {
                                                     Row(
                                                         verticalAlignment = Alignment.CenterVertically,
                                                         horizontalArrangement = Arrangement.spacedBy(6.dp)
                                                     ) {
-                                                        Surface(
-                                                            color = MaterialTheme.colorScheme.errorContainer,
-                                                            shape = RoundedCornerShape(4.dp)
-                                                        ) {
-                                                            Text(
-                                                                text = tr("EN VIVO"),
-                                                                style = MaterialTheme.typography.labelSmall,
-                                                                fontWeight = FontWeight.Bold,
-                                                                color = MaterialTheme.colorScheme.onErrorContainer,
-                                                                maxLines = 1,
-                                                                modifier = Modifier.padding(horizontal = 5.dp, vertical = 1.dp)
-                                                            )
+                                                        if (track.isLive) {
+                                                            Surface(
+                                                                color = MaterialTheme.colorScheme.errorContainer,
+                                                                shape = RoundedCornerShape(4.dp)
+                                                            ) {
+                                                                Text(
+                                                                    text = tr("EN VIVO"),
+                                                                    style = MaterialTheme.typography.labelSmall,
+                                                                    fontWeight = FontWeight.Bold,
+                                                                    color = MaterialTheme.colorScheme.onErrorContainer,
+                                                                    maxLines = 1,
+                                                                    modifier = Modifier.padding(horizontal = 5.dp, vertical = 1.dp)
+                                                                )
+                                                            }
+                                                        } else {
+                                                            Surface(
+                                                                color = MaterialTheme.colorScheme.secondaryContainer,
+                                                                shape = RoundedCornerShape(4.dp)
+                                                            ) {
+                                                                Text(
+                                                                    text = tr("VIDEO"),
+                                                                    style = MaterialTheme.typography.labelSmall,
+                                                                    fontWeight = FontWeight.Bold,
+                                                                    color = MaterialTheme.colorScheme.onSecondaryContainer,
+                                                                    maxLines = 1,
+                                                                    modifier = Modifier.padding(horizontal = 5.dp, vertical = 1.dp)
+                                                                )
+                                                            }
                                                         }
                                                         Text(track.artist, maxLines = 1, overflow = TextOverflow.Ellipsis)
                                                     }
@@ -793,11 +809,15 @@ fun YtMusicScreen(
                                                 }
                                             },
                                             leadingContent = {
+                                                val isWideThumb = track.isVideo || track.isLive || YtMusic.isVideoThumbnailUrl(track.thumbnail)
                                                 AsyncImage(
                                                     model = track.thumbnail,
                                                     contentDescription = null,
                                                     contentScale = ContentScale.Crop,
-                                                    modifier = Modifier.size(48.dp).clip(MaterialTheme.shapes.small)
+                                                    modifier = Modifier
+                                                        .width(if (isWideThumb) 84.dp else 48.dp)
+                                                        .height(48.dp)
+                                                        .clip(MaterialTheme.shapes.small)
                                                 )
                                             },
                                             trailingContent = {

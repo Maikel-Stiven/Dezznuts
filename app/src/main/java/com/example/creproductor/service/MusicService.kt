@@ -77,9 +77,11 @@ import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.launch
 import androidx.media3.common.MimeTypes
+import androidx.media3.common.VideoSize
 import androidx.media3.exoplayer.drm.DrmSessionManagerProvider
 import androidx.media3.exoplayer.hls.HlsMediaSource
 import androidx.media3.exoplayer.source.MediaSource
+import androidx.media3.exoplayer.source.MergingMediaSource
 import androidx.media3.exoplayer.upstream.LoadErrorHandlingPolicy
 import com.example.creproductor.data.YtMusic
 import androidx.media3.exoplayer.trackselection.DefaultTrackSelector
@@ -91,6 +93,9 @@ class MusicService : MediaLibraryService() {
 
     private val prefs by lazy { getSharedPreferences("dezznuts_prefs", MODE_PRIVATE) }
 
+    private var trackSelector: DefaultTrackSelector? = null
+    private var videoOutputEnabled = false
+    private var activeVideoMaxHeight = 0
     /** ReplayGain de la pista actual (ganancia en dB y pico lineal); `null` si el archivo no lo trae. */
     private var trackGainDb: Float? = null
     private var trackPeak: Float? = null
@@ -215,6 +220,25 @@ class MusicService : MediaLibraryService() {
 
         /** Preferencia con el estado del temporizador: 0 = apagado, -1 = al final de la canción, otro = hora de fin (ms). */
         const val KEY_SLEEP_END = "sleep_timer_end_ms"
+
+        const val ACTION_SET_VIDEO_MODE = "ACTION_SET_VIDEO_MODE"
+        const val EXTRA_VIDEO_ENABLED = "video_enabled"
+    }
+
+    object VideoSurfaceBridge {
+        @Volatile var surface: android.view.Surface? = null
+            set(value){
+                field = value
+                onSurfaceChanged?.invoke(value)
+            }
+        @Volatile var onSurfaceChanged: ((android.view.Surface?) -> Unit)? = null
+        @Volatile var aspectRatio: Float = 16f / 9f
+            set(value){
+                field = value
+                onAspectRatioChanged?.invoke(value)
+            }
+        @Volatile var onAspectRatioChanged: ((Float) -> Unit)? = null
+
     }
 
     override fun onCreate() {
@@ -223,6 +247,11 @@ class MusicService : MediaLibraryService() {
         val player = buildPlayer()
         exoPlayer = player
         attachPlayerListener(player)
+        VideoSurfaceBridge.onSurfaceChanged = { surface ->
+            if (surface != null) exoPlayer?.setVideoSurface(surface)
+            else exoPlayer?.clearVideoSurface()
+        }
+        VideoSurfaceBridge.surface?.let { player.setVideoSurface(it) }
         mediaSession = MediaLibrarySession.Builder(this, FadingPlayer(player), CustomMediaSessionCallback())
             .setSessionActivity(openPlayerIntent())
             .build()
@@ -275,14 +304,15 @@ class MusicService : MediaLibraryService() {
             spectrumTap = SpectrumTapProcessor(enabledAtBuild = spectrumActive)
         )
 
-        val trackSelector = DefaultTrackSelector(this).apply {
+        val ts = DefaultTrackSelector(this).apply {
             parameters = buildUponParameters()
                 .setTrackTypeDisabled(C.TRACK_TYPE_VIDEO, true)
                 .build()
         }
+        trackSelector = ts
 
         val player = ExoPlayer.Builder(this, renderersFactory)
-            .setTrackSelector(trackSelector)
+            .setTrackSelector(ts)
             .setMediaSourceFactory(buildMediaSourceFactory())
             .setAudioAttributes(audioAttributes, true)
             .setHandleAudioBecomingNoisy(true)
@@ -302,7 +332,9 @@ class MusicService : MediaLibraryService() {
 
     private fun buildMediaSourceFactory(): MediaSource.Factory {
         val dataSourceFactory = YtAudioCache.dataSourceFactory(this)
+        val videoDsFactory = YtAudioCache.videoDataSourceFactory(this)
         val defaultFactory = DefaultMediaSourceFactory(dataSourceFactory)
+        val videoOnlyFactory = DefaultMediaSourceFactory(videoDsFactory)
         val hlsFactory = HlsMediaSource.Factory(dataSourceFactory)
             .setAllowChunklessPreparation(true)
 
@@ -312,6 +344,7 @@ class MusicService : MediaLibraryService() {
             ): MediaSource.Factory {
                 defaultFactory.setDrmSessionManagerProvider(drmSessionManagerProvider)
                 hlsFactory.setDrmSessionManagerProvider(drmSessionManagerProvider)
+                videoOnlyFactory.setDrmSessionManagerProvider(drmSessionManagerProvider)
                 return this
             }
 
@@ -320,6 +353,7 @@ class MusicService : MediaLibraryService() {
             ): MediaSource.Factory {
                 defaultFactory.setLoadErrorHandlingPolicy(loadErrorHandlingPolicy)
                 hlsFactory.setLoadErrorHandlingPolicy(loadErrorHandlingPolicy)
+                videoOnlyFactory.setLoadErrorHandlingPolicy(loadErrorHandlingPolicy)
                 return this
             }
 
@@ -329,11 +363,27 @@ class MusicService : MediaLibraryService() {
                 val config = mediaItem.localConfiguration
                 val uriStr = config?.uri?.toString().orEmpty()
                 val isHls = config?.mimeType == MimeTypes.APPLICATION_M3U8 || YtMusic.isLiveUrl(uriStr)
-                return if (isHls) {
-                    hlsFactory.createMediaSource(mediaItem)
-                } else {
-                    defaultFactory.createMediaSource(mediaItem)
+                if (isHls) return  hlsFactory.createMediaSource(mediaItem)
+
+                val quality = YtMusic.getVideoQuality(this@MusicService)
+                val wantsVideo = videoOutputEnabled &&
+                        quality != com.example.creproductor.data.VideoQuality.AUDIO_ONLY &&
+                        YtAudioCache.isYtPage(uriStr)
+
+                if (wantsVideo) {
+                    val audioSource = defaultFactory.createMediaSource(mediaItem)
+                    val videoItem = mediaItem.buildUpon()
+                        .setUri(YtAudioCache.withVideoMarker(uriStr))
+                        .build()
+                    val videoSource = videoOnlyFactory.createMediaSource(videoItem)
+                    return MergingMediaSource(
+                        /* adjustPeriodTimeOffsets= */ true,
+                        /* clipDurations= */ true,
+                        videoSource,
+                        audioSource
+                    )
                 }
+                return defaultFactory.createMediaSource(mediaItem)
             }
         }
     }
@@ -400,6 +450,24 @@ class MusicService : MediaLibraryService() {
                 }
                 val currentItem = player.currentMediaItem
                 val uriStr = currentItem?.localConfiguration?.uri?.toString().orEmpty()
+                if (videoOutputEnabled &&  currentItem != null && YtAudioCache.isYtPage(uriStr)){
+                    videoOutputEnabled = false
+                    activeVideoMaxHeight = 0
+                    trackSelector?.let { ts ->
+                        ts.parameters = ts.buildUponParameters()
+                            .setTrackTypeDisabled(C.TRACK_TYPE_VIDEO, true)
+                            .clearVideoSizeConstraints()
+                            .build()
+                    }
+                    val pos  = if (player.isCurrentMediaItemLive) C.TIME_UNSET else player.currentPosition
+                    val idx = player.currentMediaItemIndex
+                    val audioOnlyItem = currentItem.buildUpon().setTag(System.nanoTime()).build()
+                    player.replaceMediaItem(idx, audioOnlyItem)
+                    if (pos != C.TIME_UNSET && pos > 0L) player.seekTo(idx, pos)
+                    player.prepare()
+                    player.playWhenReady  = true
+                    return
+                }
                 val isParsingError = error.errorCode == PlaybackException.ERROR_CODE_PARSING_CONTAINER_UNSUPPORTED ||
                         error.errorCode == PlaybackException.ERROR_CODE_PARSING_CONTAINER_MALFORMED
                 if (isParsingError && currentItem != null &&
@@ -462,6 +530,13 @@ class MusicService : MediaLibraryService() {
                 applyBitPerfect()
                 readReplayGain(tracks)
                 applyVolume()
+            }
+
+            override fun onVideoSizeChanged(videoSize: VideoSize) {
+                if(videoSize.width > 0 && videoSize.height > 0){
+                    VideoSurfaceBridge.aspectRatio =
+                        (videoSize.width * videoSize.pixelWidthHeightRatio) / videoSize.height
+                }
             }
         })
     }
@@ -703,6 +778,13 @@ class MusicService : MediaLibraryService() {
         pauseFadeStart = -1L
         attachPlayerListener(newPlayer)
 
+        VideoSurfaceBridge.surface?.let { newPlayer.setVideoSurface(it) }
+        trackSelector?.let { ts ->
+            ts.parameters = ts.buildUponParameters()
+                .setTrackTypeDisabled(C.TRACK_TYPE_VIDEO, !videoOutputEnabled)
+                .build()
+        }
+
         if (mediaItems.isNotEmpty()) {
             newPlayer.setMediaItems(mediaItems, index, positionMs)
         }
@@ -776,6 +858,44 @@ class MusicService : MediaLibraryService() {
         return mediaSession
     }
 
+    private fun setVideoMode(enabled: Boolean) {
+        val quality = YtMusic.getVideoQuality(this)
+        val effective = enabled && quality != com.example.creproductor.data.VideoQuality.AUDIO_ONLY
+        val maxH = if (effective) quality.effectiveHeight(YtMusic.saveData(this)) else 0
+        val changed = videoOutputEnabled != effective || activeVideoMaxHeight != maxH
+        videoOutputEnabled = effective
+        activeVideoMaxHeight = maxH
+
+        trackSelector?.let { ts ->
+            val builder = ts.buildUponParameters()
+                .setTrackTypeDisabled(C.TRACK_TYPE_VIDEO, !effective)
+            if (effective && maxH > 0) {
+                builder.setMaxVideoSize(Int.MAX_VALUE, maxH)
+            } else {
+                builder.clearVideoSizeConstraints()
+            }
+            ts.parameters = builder.build()
+        }
+
+        if (changed) {
+            val player = exoPlayer ?: return
+            val current = player.currentMediaItem ?: return
+            val uriStr = current.localConfiguration?.uri?.toString().orEmpty()
+            if (YtAudioCache.isYtPage(uriStr) && !player.isCurrentMediaItemLive) {
+                val pos = player.currentPosition
+                val play = player.playWhenReady
+                val idx = player.currentMediaItemIndex
+                val freshItem = current.buildUpon()
+                    .setTag(System.nanoTime())
+                    .build()
+                player.replaceMediaItem(idx, freshItem)
+                if (pos > 0L) player.seekTo(idx, pos)
+                player.prepare()
+                player.playWhenReady = play
+            }
+        }
+    }
+
     /**
      * Media3 coloca una pista añadida en un punto al azar del orden aleatorio. Aquí se reconstruye ese orden
      * (recorriendo la línea de tiempo en modo aleatorio) y se deja [index] justo detrás de la pista actual.
@@ -812,6 +932,7 @@ class MusicService : MediaLibraryService() {
         clearBitPerfect()
         prefs.unregisterOnSharedPreferenceChangeListener(hifiPrefsListener)
         audioManager.unregisterAudioDeviceCallback(deviceCallback)
+        VideoSurfaceBridge.onSurfaceChanged = null
         mediaSession?.run {
             player.release()
             release()
@@ -825,9 +946,24 @@ class MusicService : MediaLibraryService() {
     private inner class CustomMediaSessionCallback : MediaLibrarySession.Callback {
         // ---- Navegación (Android Auto, asistente, Wear) ----
         override fun onGetLibraryRoot(
-            session: MediaLibrarySession, browser: MediaSession.ControllerInfo, params: LibraryParams?
-        ): ListenableFuture<LibraryResult<MediaItem>> =
-            Futures.immediateFuture(LibraryResult.ofItem(LibraryBrowser.root(), params))
+            session: MediaLibrarySession,
+            browser: MediaSession.ControllerInfo,
+            params: LibraryParams?
+        ): ListenableFuture<LibraryResult<MediaItem>> {
+            if (params?.isRecent == true || browser.packageName == "com.android.systemui") {
+                val recentRoot = MediaItem.Builder()
+                    .setMediaId("recent_root")
+                    .setMediaMetadata(
+                        androidx.media3.common.MediaMetadata.Builder()
+                            .setIsBrowsable(true)
+                            .setIsPlayable(false)
+                            .build()
+                    )
+                    .build()
+                return Futures.immediateFuture(LibraryResult.ofItem(recentRoot, params))
+            }
+            return Futures.immediateFuture(LibraryResult.ofItem(LibraryBrowser.root(), params))
+        }
 
         override fun onGetChildren(
             session: MediaLibrarySession, browser: MediaSession.ControllerInfo, parentId: String,
@@ -865,6 +1001,7 @@ class MusicService : MediaLibraryService() {
                 .add(SessionCommand(ACTION_REFRESH_AUDIO, Bundle.EMPTY))
                 .add(SessionCommand(ACTION_SLEEP_TIMER, Bundle.EMPTY))
                 .add(SessionCommand(ACTION_PLAY_NEXT_SHUFFLE, Bundle.EMPTY))
+                .add(SessionCommand(ACTION_SET_VIDEO_MODE, Bundle.EMPTY))
                 .build()
 
             val playerCommands = connectionResult.availablePlayerCommands.buildUpon()
@@ -890,10 +1027,22 @@ class MusicService : MediaLibraryService() {
             mediaSession: MediaSession,
             controller: MediaSession.ControllerInfo
         ): ListenableFuture<MediaSession.MediaItemsWithStartPosition> {
+            val player = exoPlayer
+            if (player != null && player.mediaItemCount > 0) {
+                val currentItems = (0 until player.mediaItemCount).map { player.getMediaItemAt(it) }
+                val pos = if (player.isCurrentMediaItemLive) 0L else player.currentPosition.coerceAtLeast(0L)
+                return Futures.immediateFuture(
+                    MediaSession.MediaItemsWithStartPosition(currentItems, player.currentMediaItemIndex, pos)
+                )
+            }
+
             val lastId = prefs.getLong("last_song_id", -1L)
-            val ids = (prefs.getString("last_queue_ids", "") ?: "").split(",").mapNotNull { it.trim().toLongOrNull() }
-                .filter { it > 0 }.ifEmpty { listOf(lastId).filter { it > 0 } }
+            val ids = (prefs.getString("last_queue_ids", "") ?: "").split(",")
+                .mapNotNull { it.trim().toLongOrNull() }
+                .filter { it > 0 }
+                .ifEmpty { listOf(lastId).filter { it > 0 } }
             if (ids.isEmpty()) return Futures.immediateFailedFuture(UnsupportedOperationException("Nada que reanudar"))
+
             val items = ids.map {
                 MediaItem.Builder().setMediaId(it.toString())
                     .setUri(ContentUris.withAppendedId(MediaStore.Audio.Media.EXTERNAL_CONTENT_URI, it))
@@ -923,6 +1072,7 @@ class MusicService : MediaLibraryService() {
                 }
                 ACTION_SLEEP_TIMER -> setSleepTimer(args.getInt(EXTRA_MINUTES, 0))
                 ACTION_PLAY_NEXT_SHUFFLE -> moveNextInShuffle(session.player, args.getInt(EXTRA_INDEX, -1))
+                ACTION_SET_VIDEO_MODE -> setVideoMode(args.getBoolean(EXTRA_VIDEO_ENABLED, false))
             }
             return Futures.immediateFuture(SessionResult(SessionResult.RESULT_SUCCESS))
         }

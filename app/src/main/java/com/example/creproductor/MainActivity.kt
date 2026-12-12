@@ -68,6 +68,8 @@ import com.example.creproductor.data.YtTrack
 import com.example.creproductor.gui.YtAddToPlaylistDialog
 import com.example.creproductor.gui.YtCreatePlaylistDialog
 import com.example.creproductor.gui.YtTrackMenuSheet
+import com.example.creproductor.gui.isLive
+import com.example.creproductor.gui.isVideoTrack
 
 
 private const val FEEDBACK_URL = "https://github.com/Maikel-Stiven/Dezznuts/issues/new"
@@ -404,6 +406,7 @@ class MainActivity : ComponentActivity() {
                                             // Solo aquí se suscribe a la posición, y se entrega como lambda: la lee
                                             // únicamente la barra de progreso, así el resto del reproductor no se recompone cada 500 ms.
                                             val currentPositionMs by viewModel.currentPositionMs.collectAsStateWithLifecycle()
+                                            val videoQuality by viewModel.videoQuality.collectAsStateWithLifecycle()
 
                                             // El reproductor reparte la altura entre portada y controles: con texto del sistema muy grande
                                             // la portada desaparecía, así que aquí el texto admite hasta 1,15×.
@@ -426,18 +429,35 @@ class MainActivity : ComponentActivity() {
                                                 onTogglePlayPause = { viewModel.togglePlayPause() },
                                                 onNextClick = { viewModel.playNext() },
                                                 onPreviousClick = { viewModel.playPrevious() },
-                                                onSeekTo = { pos -> viewModel.seekTo(pos)},
-                                                onSongSelected = {song -> viewModel.playSong(song, customQueue = activeSongsQueue)},
-                                                onToggleRepeatMode = {viewModel.toggleRepeatMode()},
-                                                onRemoveQueue = {song -> viewModel.removeFromQueue(song)}, onSaveQueue = { viewModel.saveQueueAsPlaylist(it) },
-                                                onOpenYtTrackMenu = {song ->
+                                                onSeekTo = { pos -> viewModel.seekTo(pos) },
+                                                onSongSelected = { song -> viewModel.playSong(song, customQueue = activeSongsQueue) },
+                                                onToggleRepeatMode = { viewModel.toggleRepeatMode() },
+                                                onRemoveQueue = { song -> viewModel.removeFromQueue(song) },
+                                                onSaveQueue = { viewModel.saveQueueAsPlaylist(it) },
+                                                onOpenYtTrackMenu = { song ->
                                                     focusManager.clearFocus(force = true)
                                                     keyboardController?.hide()
                                                     ytSongForMenu = song
                                                 },
+                                                onAddYtToPlaylist = { song ->
+                                                    focusManager.clearFocus(force = true)
+                                                    keyboardController?.hide()
+                                                    ytTrackToAddToPlaylist = YtTrack(
+                                                        url = song.contentUri.toString(),
+                                                        title = song.title,
+                                                        artist = song.artist,
+                                                        durationSec = song.duration / 1000L,
+                                                        thumbnail = song.albumArtUri?.toString(),
+                                                        isVideo = song.isVideoTrack,
+                                                        isLive = song.isLive
+                                                    )
+                                                },
                                                 onMoveQueueItem = { from, to -> viewModel.moveQueueItem(from, to) },
                                                 onDismiss = { isPlayerFullScreenVisible = false },
-                                                onToggleFavorite = { song -> viewModel.toggleFavorite(song) }
+                                                onToggleFavorite = { song -> viewModel.toggleFavorite(song) },
+                                                videoQuality = videoQuality,
+                                                onSelectVideoQuality = { viewModel.setVideoQuality(it) },
+                                                onSetVideoActive = { viewModel.setVideoPlayerActive(it) }
                                             )
                                             }
                                             }
@@ -481,7 +501,9 @@ class MainActivity : ComponentActivity() {
                                 title = song.title,
                                 artist = song.artist,
                                 durationSec = song.duration / 1000L,
-                                thumbnail = song.albumArtUri?.toString()
+                                thumbnail = song.albumArtUri?.toString(),
+                                isVideo = song.isVideoTrack,
+                                isLive = song.isLive
                             )
                             YtTrackMenuSheet(
                                 track = ytTrack,
@@ -646,6 +668,15 @@ class MainActivity : ComponentActivity() {
 
                         if (showEqualizerDialog) {
                             EqualizerDialog(onDismiss = { showEqualizerDialog = false })
+                        }
+
+                        if (applicationInfo.flags and android.content.pm.ApplicationInfo.FLAG_DEBUGGABLE != 0) {
+                            android.os.StrictMode.setVmPolicy(
+                                android.os.StrictMode.VmPolicy.Builder()
+                                    .detectLeakedClosableObjects()
+                                    .penaltyLog()
+                                    .build()
+                            )
                         }
                     }
                 }
